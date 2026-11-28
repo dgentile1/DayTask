@@ -6,7 +6,7 @@
 //   kind 'adjust' : a correction (seconds may be negative) so a day's total matches what you set.
 //                   One per task per day; the timer entries themselves are never rewritten.
 import { localParts, addDays, weekdayOf } from './dates.js';
-import { normalizeSettings, switchMinutesFor } from './schedule.js';
+import { normalizeSettings, switchMinutesFor, isWorkDate } from './schedule.js';
 
 /** Local time minus UTC, in ms, at `instant` in time zone `tz`. */
 export function tzOffsetMs(instant, tz) {
@@ -39,14 +39,14 @@ export function localInstant(ymd, minutes, tz) {
 /**
  * When a running timer stops by itself: at the end of the work day it was started in (the
  * moment the lists switch to Home, so Extend day / Switch to Home count). A timer started
- * after work hours or on a day off stops at the end of the next work day.
+ * after work hours or on a day off (including your days off and holidays) stops at the end of the next work day.
  */
 export function autoStopAt(entry, settings, tz) {
   const s = normalizeSettings(settings);
   const start = new Date(entry.startedAt);
   let day = localParts(start, tz).date;
-  for (let i = 0; i < 15; i++, day = addDays(day, 1)) {
-    if (!s.workDays.includes(weekdayOf(day))) continue;
+  for (let i = 0; i < 400; i++, day = addDays(day, 1)) { // far enough to get past a long vacation
+    if (!isWorkDate(day, s)) continue; // days off count as non-work days
     const end = localInstant(day, switchMinutesFor(day, s), tz);
     if (end > start) return end;
   }

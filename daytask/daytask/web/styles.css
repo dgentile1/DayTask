@@ -559,3 +559,47 @@ html { scroll-padding-top: calc(env(safe-area-inset-top, 0px) + var(--topbar-h, 
 .timer-running .tr-time { flex: none; font-variant-numeric: tabular-nums; color: var(--danger); font-weight: 700; }
 .timer-running .tr-stop button { flex: none; padding: 4px 10px; }
 .band .band-timer .bt-more { background: var(--danger); color: #fff; border-radius: 999px; padding: 0 6px; font-size: .72rem; }
+
+/* Tasks with subtasks: a light tint of their list's colour so they stand out from plain tasks. */
+.task.ctx-work { --ctx: var(--work); } .task.ctx-home { --ctx: var(--home); }
+.task.ctx-app { --ctx: var(--app); } .task.ctx-none { --ctx: var(--sort); }
+.task.is-daily { --ctx: var(--daily); }
+.task.has-subs { background: color-mix(in srgb, var(--ctx, var(--line)) 9%, var(--surface)); }
+.task.has-subs.is-carried { background: color-mix(in srgb, var(--danger) 6%, var(--surface)); } /* carried over still shows */
+.task.has-subs.nest-target { background: var(--soon-bg); }
+/* The x/y pill folds and unfolds the subtasks: "+2" says how many are tucked away, the arrow which way it goes. */
+.sub-toggle[data-more]::before { content: attr(data-more) " "; color: var(--ink); font-weight: 700; }
+.sub-toggle:not(:disabled)::after { content: "▸"; display: inline-block; margin-left: 4px; transition: transform .15s; }
+.sub-toggle[aria-expanded="true"]::after { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .sub-toggle::after { transition: none; } }
+
+/* Your own lists (Settings > Lists) */
+.cat-list, .off-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.cat-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 10px;
+  border: 1px solid var(--line); border-left: 4px solid var(--cat, var(--line)); border-radius: var(--radius); background: var(--surface);
+}
+.cat-row input[type=text] { flex: 1 1 140px; min-width: 0; }
+.cat-row input[type=color] { width: 40px; height: 30px; padding: 2px; flex: none; background: var(--surface); }
+.cat-row label.chk { display: inline-flex; align-items: center; gap: 4px; font-size: .9rem; white-space: nowrap; }
+.cat-row .cat-tools { display: inline-flex; gap: 4px; margin-left: auto; }
+.cat-row .cat-tools button { min-width: 32px; }
+.cat-add { display: flex; gap: 8px; }
+.cat-add input { flex: 1; min-width: 0; }
+
+/* Days off and yearly holidays */
+.off-item {
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line);
+  border-radius: var(--radius); background: var(--surface); font-size: .95rem;
+}
+.off-item .off-when { font-weight: 700; white-space: nowrap; }
+.off-item .off-name { flex: 1; min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
+.off-item.past { opacity: .55; }
+.off-item .off-del { flex: none; }
+.off-add { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.off-add label { display: grid; gap: 2px; font-size: .85rem; color: var(--muted); }
+.off-add input, .off-add select { min-width: 0; }
+.off-add .grow { flex: 1 1 140px; }
+.off-add .grow input { width: 100%; }
+.cal-day.off:not([aria-pressed="true"]) { border-style: dashed; color: var(--muted); background: var(--paper); }
+.day-off-note { margin: 4px 14px 10px; font-weight: 700; color: var(--home-text); }

@@ -124,3 +124,24 @@ export function normalizeColors(raw) {
   for (const k of COLOR_KEYS) if (isHex(raw?.[k])) out[k] = raw[k].toUpperCase();
   return out;
 }
+
+/**
+ * Stylesheet rules for your own lists (Settings > Lists), in the given theme. Each list's
+ * colour is used the way Work's and Home's are: the task's left edge, its tag, its dot on
+ * the Calendar, and its pressed list button. Text colours are nudged to stay readable.
+ * Ids are checked (c-xxxx), so they're safe in a selector.
+ */
+export function categoryCss(categories, theme) {
+  const bgs = [SURFACES[theme].surface, SURFACES[theme].paper];
+  return (categories || []).filter((c) => /^c-[a-z0-9]{4,16}$/.test(c.id) && isHex(c.color)).map((c) => {
+    const id = c.id, fill = c.color.toUpperCase(), on = onColor(fill), text = readableOn(fill, bgs, theme);
+    return [
+      `.task.ctx-${id}:not(.is-daily){--ctx:${fill}}`,
+      `.task.ctx-${id}:not(.is-daily){border-left-color:${fill}}`,
+      `.meta .ctx-${id},.section-title.ctx-${id}{color:${text}}`,
+      `.ctx-dot.ctx-${id},.dots .ctx-${id}{background:${fill}}`,
+      `.seg button[aria-pressed="true"][data-ctx="${id}"],.seg button[aria-pressed="true"][data-val="${id}"]{background:${fill};color:${on}}`,
+      `.classify button[data-val="${id}"]{color:${text};border-color:${text}}`,
+    ].join('\n');
+  }).join('\n');
+}
