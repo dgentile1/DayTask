@@ -1,0 +1,201 @@
+"""Skylight import: the Import page button pulls (fake) Skylight items into Home as High priority.
+Harness copied from run.py. The Skylight Edge Function is faked in the page (window.__functions.skylight).
+Run: cd tests/e2e && pip install playwright && playwright install chromium && python skylight.py
+"""
+import json, uuid, re, sys, os
+HERE = os.path.dirname(os.path.abspath(__file__))
+from playwright.sync_api import sync_playwright
+
+WEB = os.path.join(HERE, '..', '..', 'web')
+db = {'tasks': [], 'user_settings': [], 'import_log': [], 'time_entries': []}
+pages = []
+
+def matches(row, f):
+    for flt in f:
+        if flt[0] == 'eq' and str(row.get(flt[1])) != str(flt[2]): return False
+        if flt[0] == 'in' and row.get(flt[1]) not in flt[2]: return False
+        if flt[0] == 'or':  # PostgREST "a.op.v,b.op.v": any clause matching is enough
+            def clause(c):
+                col, op, val = c.split('.', 2)
+                v = row.get(col)
+                if op == 'is': return v is None
+                if op == 'eq': return str(v) == val
+                if op == 'gte': return v is not None and str(v) >= val
+                return False
+            if not any(clause(c) for c in flt[1].split(',')): return False
+    return True
+
+state = {'version': 0}
+def handle(raw):
+    p = json.loads(raw)
+    if p.get('t') == '__version': return json.dumps(state['version'])
+    t = db[p['t']]; a = p['action']; changed = False
+    if a == 'select':
+        rows = [r for r in t if matches(r, p['f'])]
+        if p['t'] == 'tasks': rows.sort(key=lambda r: r['sort_key'])
+        if p['limit']: rows = rows[:p['limit']]
+        out = rows
+    elif a == 'insert':
+        if p['t'] == 'time_entries':
+            if any(r['id'] == p['payload'].get('id') for r in t):
+                return json.dumps({'data': None, 'error': {'message': 'duplicate key', 'code': '23505'}})
+            t.append(dict(p['payload'])); state['version'] += 1
+            return json.dumps({'data': None, 'error': None})
+        if any(r['id'] == p['payload'].get('id') for r in t):
+            return json.dumps({'data': None, 'error': {'message': 'duplicate key', 'code': '23505'}})
+        row = {'id': str(uuid.uuid4()), 'note': '', 'priority': 'normal', 'context': None, 'completed_at': None,
+               'completed_on': None, 'source': 'manual', 'source_ref': None, 'created_at': '2026-11-02T14:00:00Z', 'subtasks': [], 'start_date': None, 'repeat': None, 'status': None, 'updated_at': 'now', **p['payload']}
+        t.append(row); out = row if p['single'] else [row]; changed = True
+    elif a == 'update':
+        for r in t:
+            if matches(r, p['f']): r.update(p['payload'])
+        out = None; changed = True
+    elif a == 'upsert':
+        row = {'user_id': 'u1', **p['payload']}
+        key = 'fingerprint' if p['t'] == 'import_log' else 'user_id'
+        t[:] = [r for r in t if r.get(key) != row.get(key)] + [row]; out = None; changed = True
+    elif a == 'delete':
+        t[:] = [r for r in t if not matches(r, p['f'])]; out = None; changed = True
+    if changed: state['version'] += 1
+    return json.dumps({'data': out, 'error': None})
+
+def route(r):
+    url = r.request.url
+    if url.endswith('/vendor/supabase.js'): return r.fulfill(path=os.path.join(HERE, 'fake-supabase.js'), content_type='text/javascript')
+    if url.endswith('/config.js'):
+        return r.fulfill(body="export const DAYTASK_CONFIG={supabaseUrl:'https://fake.supabase.co',supabaseAnonKey:'x'};", content_type='text/javascript')
+    path = url.split('http://app.test/')[1].split('?')[0] or 'index.html'
+    ctype = {'js': 'text/javascript', 'css': 'text/css', 'html': 'text/html', 'svg': 'image/svg+xml', 'woff2': 'font/woff2'}.get(path.rsplit('.', 1)[-1], 'application/json')
+    return r.fulfill(path=f'{WEB}/{path}', content_type=ctype)
+
+errors = []
+HOST_MOCK = """
+window.__hostMsgs = [];
+(() => {
+  const listeners = []; let top = false;
+  const send = (m) => setTimeout(() => listeners.forEach((cb) => cb({ data: m })), 0);
+  window.chrome = window.chrome || {};
+  window.chrome.webview = {
+    addEventListener(_t, cb) { listeners.push(cb); },
+    postMessage(m) {
+      window.__hostMsgs.push(m);
+      if (m.type === 'hello') send({ type: 'topMost', value: top });
+      if (m.type === 'toggleTopMost') { top = !top; send({ type: 'topMost', value: top }); }
+    },
+  };
+})();
+"""
+
+def open_page(browser, w, h, when, name, scheme='light', desktop_host=False, ctx=None):
+    ctx = ctx or browser.new_context(viewport={'width': w, 'height': h}, timezone_id='America/Chicago', color_scheme=scheme)
+    pg = ctx.new_page()
+    pg.clock.set_fixed_time(when)
+    if desktop_host: pg.add_init_script(HOST_MOCK)
+    pg.on('pageerror', lambda e: errors.append(f'{name}: {e}'))
+    pg.on('console', lambda m: errors.append(f'{name} console: {m.text}') if m.type == 'error' and 'ERR_FAILED' not in m.text else None)
+    pg.expose_function('__db', handle)
+    pg.route('**/*', route)
+    pg.goto('http://app.test/index.html')
+    pg.wait_for_selector('#band .day')
+    pg.wait_for_timeout(300)
+    return pg
+
+def titles(pg, lst):
+    return pg.eval_on_selector_all(f'ul[data-list="{lst}"] .t', 'els => els.map(e => e.textContent)')
+
+def badge(pg, title):
+    return pg.locator('li.task', has_text=title).first.locator('.title-btn .meta').inner_text()
+
+def notifies(pg):
+    return pg.evaluate("window.__hostMsgs.filter(m => m.type === 'notify')")
+
+OVERFLOW_JS = """() => {
+  const vw = document.documentElement.clientWidth;
+  const bad = [];
+  for (const el of document.querySelectorAll('body *')) {
+    const r = el.getBoundingClientRect();
+    if (r.width && r.right > vw + 1) bad.push(`${el.tagName.toLowerCase()}.${[...el.classList].join('.')} right=${Math.round(r.right)}`);
+  }
+  return { scroll: document.documentElement.scrollWidth, vw, bad: bad.slice(0, 6) };
+}"""
+def no_overflow(pg, where):
+    o = pg.evaluate(OVERFLOW_JS)
+    check(o['scroll'] <= o['vw'], f'no sideways scrolling ({where}): {o}')
+
+def boxes(pg, *locs):
+    """Bounding boxes once every element is on screen (waits out a sync redraw)."""
+    for _ in range(20):
+        bs = [l.bounding_box() for l in locs]
+        if all(bs): return bs
+        pg.wait_for_timeout(100)
+    raise AssertionError('element never settled on screen')
+
+def check(cond, msg):
+    print(('PASS ' if cond else 'FAIL ') + msg)
+    if not cond: check.failed = True
+check.failed = False
+
+def unfold(task):
+    """Tasks start with subtasks folded (only High / due-soon ones show); press the x/y pill to show them all."""
+    b = task.locator('.sub-toggle')
+    if b.count() and b.get_attribute('aria-expanded') == 'false' and b.is_enabled():
+        b.click(); task.page.wait_for_timeout(200)
+
+def row(title):
+    return [r for r in db['tasks'] if r['title'] == title][0]
+
+
+
+SKYLIGHT_FAKE = """
+window.__skylightCalls = [];
+window.__functions = { skylight: async (body) => {
+  window.__skylightCalls.push(body);
+  return { data: {
+    items: [
+      { ref: 'skylight:chore:a:2026-11-02', kind: 'chore', title: 'Take out trash', dueDate: '2026-11-02', person: 'Derrick', repeating: true },
+      { ref: 'skylight:list:9', kind: 'list', title: 'Call plumber', dueDate: null, list: 'To Do' },
+    ],
+    people: ['Derrick'], lists: ['To Do'], warnings: [],
+  }, error: null };
+} };
+"""
+
+with sync_playwright() as p:
+    browser = p.chromium.launch()
+    ctx = browser.new_context(viewport={'width': 400, 'height': 1000}, timezone_id='America/Chicago')
+    ctx.add_init_script(SKYLIGHT_FAKE)
+    pg = open_page(browser, 400, 1000, '2026-11-02T16:00:00Z', 'skylight', ctx=ctx)  # Mon 10:00 CST
+    # --- Settings > Imports: add a list name
+    pg.click('.tabs [data-view="settings"]'); pg.wait_for_timeout(200)
+    pg.fill('input[name=skylightLists]', ' To Do , ')
+    pg.click('#settings-form button[type=submit]'); pg.wait_for_timeout(600)
+    check(db['user_settings'][0]['settings']['skylightLists'] == ['To Do'], 'Skylight list names saved in settings')
+    # --- Import > Pull from Skylight
+    pg.click('.tabs [data-view="import"]'); pg.wait_for_timeout(200)
+    check(pg.locator('[data-act="skylight-pull"]').count() == 1, 'Import page has a Pull from Skylight button')
+    pg.click('[data-act="skylight-pull"]'); pg.wait_for_timeout(800)
+    calls = pg.evaluate('window.__skylightCalls')
+    check(calls == [{'people': ['Derrick'], 'lists': ['To Do'], 'today': '2026-11-02'}], f'function called with names, lists and today: {calls}')
+    trash, plumber = row('Take out trash'), row('Call plumber')
+    check(trash['context'] == 'home' and trash['priority'] == 'high' and trash['source'] == 'skylight' and trash['due_date'] == '2026-11-02',
+          'chore added to Home, High priority, with its due date')
+    check(plumber['context'] == 'home' and plumber['priority'] == 'high' and plumber['note'] == 'From Skylight list: To Do', 'list item added to Home, High')
+    check('Added 2 to Home' in pg.inner_text('#view'), 'result summary shows what was added')
+    pg.screenshot(path=os.path.join(HERE, 'skylight.png'), full_page=True)
+    # --- pressing it again adds nothing
+    pg.click('[data-act="skylight-pull"]'); pg.wait_for_timeout(800)
+    check(len([t for t in db['tasks'] if t['source'] == 'skylight']) == 2, 'second pull adds no duplicates')
+    check('Nothing new from Skylight' in pg.inner_text('#view'), 'second pull says nothing new')
+    # --- errors from the function are shown, not "Couldn't save"
+    pg.evaluate("""window.__functions.skylight = async () => ({ data: null, error: Object.assign(new Error('Edge Function returned a non-2xx status code'),
+      { name: 'FunctionsHttpError', context: { json: async () => ({ error: 'Skylight rejected the email or password.' }) } }) })""")
+    pg.click('[data-act="skylight-pull"]'); pg.wait_for_timeout(800)
+    check('Skylight: Skylight rejected the email or password.' in pg.inner_text('#view'), 'a Skylight error is shown plainly')
+    # --- Skylight label on the task in Today
+    pg.click('.tabs [data-view="today"]'); pg.wait_for_timeout(200)
+    check(pg.locator('li.task', has_text='Take out trash').locator('.src', has_text='Skylight').count() == 1, 'task shows a Skylight label')
+    no_overflow(pg, 'after Skylight import')
+    browser.close()
+
+print('\n'.join(errors) if errors else 'no page errors')
+sys.exit(1 if check.failed else 0)

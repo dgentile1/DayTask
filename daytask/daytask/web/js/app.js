@@ -11,6 +11,7 @@ import {
   addSubtask, setSubtaskDone, setSubtaskArchived, archiveDoneSubtasks, renameSubtask, removeSubtask, reorderSubtasks, subtaskProgress, updateSubtask, nextDueSubtask, taskAsSubtasks, mergeNotes, sortSubtasks, subtaskGroup, cleanStatus, statusSuggestions, statusMenuGroups, COMMON_STATUSES, MAX_STATUS_LENGTH,
 } from './core/subtasks.js';
 import { runGranolaImport } from './integrations/granola/importer.js';
+import { runSkylightImport } from './integrations/skylight/importer.js';
 import { host } from './host.js';
 import { WEB_VERSION } from './version.js';
 import { applyTheme, applyCachedTheme, activeTheme, onThemeChange } from './theme.js';
@@ -43,6 +44,8 @@ const state = {
   importDraft: { text: '', title: '', date: '' },
   importResult: null,
   importBusy: false,
+  skylightBusy: false,
+  skylightResult: null, // { added, skipped, warnings, people, lists } from the last Skylight pull
 };
 let dragging = false;
 let pointerHeld = false; // finger/mouse down on a drag handle: don't redraw the list under it
@@ -845,6 +848,7 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
     }
   }
   if (t.source === 'granola') meta.push('<span class="src">Granola</span>');
+  if (t.source === 'skylight') meta.push('<span class="src">Skylight</span>');
   if (t.note && state.expandedId !== t.id) meta.push('<span>Note</span>');
   const open = state.expandedId === t.id;
   const subs = daily ? dailySubtasks(t, otherDay ? dailyDay : state.sched.today) : (t.subtasks || []); // fresh on other days
@@ -1320,6 +1324,30 @@ function importHtml() {
     </div>
     <div><button class="primary" data-act="import" ${state.importBusy ? 'disabled' : ''}>${state.importBusy ? 'Importing…' : 'Import action items'}</button></div>
     ${result}
+  </div>
+  ${skylightHtml()}`;
+}
+
+function skylightHtml() {
+  const r = state.skylightResult;
+  const s = state.settings;
+  const lists = s.skylightLists.length ? ` and items on ${s.skylightLists.map((l) => `“${esc(l)}”`).join(', ')}` : '';
+  let result = '';
+  if (r) {
+    result = `
+    <div class="result">
+      <h3>${r.added.length ? `Added ${r.added.length} to Home` : 'Nothing new from Skylight'}</h3>
+      ${r.added.length ? `<ul>${r.added.map((t) => `<li>${esc(t.title)}${t.dueDate ? ` <span class="why">${esc(formatDay(t.dueDate))}</span>` : ''}</li>`).join('')}</ul>` : ''}
+      ${r.skipped.length ? `<p class="why">${r.skipped.length} already imported, skipped.</p>` : ''}
+      ${r.warnings.map((w) => `<p class="why">${esc(w)}</p>`).join('')}
+    </div>`;
+  }
+  return `
+  <div class="panel">
+    <h2>Skylight</h2>
+    <p class="hint" style="margin:0">Pulls unfinished chores for ${esc(s.granolaAliases.join(' or ') || 'you')} from Skylight's chore chart${lists} into Home as High priority. Pressing it again only adds new ones. Names and lists are set in Settings &gt; Imports.</p>
+    <div><button class="primary" data-act="skylight-pull" ${state.skylightBusy ? 'disabled' : ''}>${state.skylightBusy ? 'Pulling…' : 'Pull from Skylight'}</button></div>
+    ${result}
   </div>`;
 }
 
@@ -1492,8 +1520,11 @@ function settingsHtml() {
     <p class="hint" style="margin:0">Offered first, in this order, whenever you type a status on a task or subtask; statuses already in use follow them. Leave it empty to be offered only the ones you've used. ${esc(String(MAX_STATUS_LIST))} at most, ${esc(String(MAX_STATUS_LENGTH))} characters each.</p>
     <div><button type="button" class="plain" data-act="status-list-reset">Reset to the standard list</button></div>
     ${listsSettingsHtml(s)}
-    <h2>Granola</h2>
+    <h2>Imports</h2>
     <label>Names that mean you (comma separated)<input type="text" name="aliases" value="${esc(s.granolaAliases.join(', '))}"></label>
+    <p class="hint" style="margin:0">Granola adds action items for these names. Skylight pulls chores for the chore-chart profiles with these names.</p>
+    <label>Skylight lists to include (comma separated)<input type="text" name="skylightLists" value="${esc(s.skylightLists.join(', '))}" placeholder="None: chores only"></label>
+    <p class="hint" style="margin:0">Unfinished items on these Skylight lists come in along with your chores. Use the list names exactly as Skylight shows them.</p>
     ${host.available ? desktopSettingsHtml() : ''}
     <h2>Colors</h2>
     <div class="seg theme-seg" role="group" aria-label="Theme">
@@ -1998,6 +2029,7 @@ function wireView() {
         break;
       case 'import': doImport([]); break;
       case 'force-import': doImport([btn.dataset.fp]); break;
+      case 'skylight-pull': doSkylightPull(); break;
       case 'signout': {
         const n = sync.status().pending;
         if (n && !confirm(`${n} change${n === 1 ? ' hasn\'t' : 's haven\'t'} reached Supabase yet and will be lost if you sign out now. Sign out anyway?`)) break;
@@ -2188,6 +2220,7 @@ function readSettingsForm(form) {
       workDays: [...form.querySelectorAll('input[name=workDays]:checked')].map((x) => Number(x.value)),
       timezone: f.timezone.value.trim() || null,
       granolaAliases: f.aliases.value.split(',').map((a) => a.trim()).filter(Boolean),
+      skylightLists: f.skylightLists.value.split(','),
       dueSoonDays: Number(f.dueSoonDays.value),
       dueBannerStart: f.dueBannerStart.value,
       homeOnTopAt: f.homeOnTopAt.value,
@@ -2375,6 +2408,38 @@ async function doImport(force, payload = null) {
     if (payload) toast(`Granola: added ${result.added.length} item${result.added.length === 1 ? '' : 's'}`);
   });
   state.importBusy = false;
+  render();
+}
+
+// ---------------------------------------------------------------- Skylight import
+async function doSkylightPull() {
+  if (!state.settings.granolaAliases.length && !state.settings.skylightLists.length) {
+    toast('Add your name (or a Skylight list) in Settings > Imports first.');
+    return;
+  }
+  state.skylightBusy = true;
+  render();
+  let res = null;
+  try {
+    res = await store.pullSkylight({
+      people: state.settings.granolaAliases,
+      lists: state.settings.skylightLists,
+      today: state.sched.today,
+    });
+  } catch (err) {
+    state.skylightResult = { added: [], skipped: [], warnings: [`Skylight: ${err.message}`] };
+    toast(`Skylight: ${err.message}`);
+  }
+  if (res) await guarded(async () => {
+    const result = await runSkylightImport(res.items, {
+      existingFingerprints: sync.existingImportFingerprints,
+      addTask,
+      logImport: sync.logImport,
+    });
+    state.skylightResult = { ...result, warnings: res.warnings || [] };
+    toast(`Skylight: added ${result.added.length} task${result.added.length === 1 ? '' : 's'} to Home`);
+  });
+  state.skylightBusy = false;
   render();
 }
 

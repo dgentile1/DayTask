@@ -18,7 +18,7 @@ create table if not exists public.tasks (
   sort_key      double precision not null,
   completed_at  timestamptz,
   completed_on  date,                                       -- local date it was completed
-  source        text not null default 'manual' check (source in ('manual', 'granola')),
+  source        text not null default 'manual' constraint tasks_source_check check (source in ('manual', 'granola', 'skylight')),
   source_ref    text,
   subtasks      jsonb not null default '[]'::jsonb,         -- checklist [{id, title, done}]
   created_at    timestamptz not null default now(),

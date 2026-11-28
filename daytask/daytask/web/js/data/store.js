@@ -89,6 +89,25 @@ export async function logImport(fingerprint, taskId) {
   check(await sb.from('import_log').upsert({ fingerprint, task_id: taskId }, { onConflict: 'user_id,fingerprint' }));
 }
 
+/**
+ * Asks the `skylight` Edge Function for your unfinished Skylight items.
+ * @param {{people: string[], lists: string[], today: string}} body
+ * @returns {Promise<{items: object[], people: string[], lists: string[], warnings: string[]}>}
+ */
+export async function pullSkylight(body) {
+  const { data, error } = await sb.functions.invoke('skylight', { body });
+  if (error) {
+    // The function's own message (wrong password, profile not found...) is in the response body.
+    let message = error.message || 'Skylight import failed';
+    try { const j = await error.context?.json(); if (j?.error) message = j.error; } catch { /* not JSON */ }
+    if (error.name === 'FunctionsFetchError' || error.name === 'FunctionsRelayError') {
+      message = `Couldn't reach the Skylight function. Is it deployed, and are you online? (${message})`;
+    }
+    throw new Error(message);
+  }
+  return data;
+}
+
 /** Live updates from other devices. onStatus receives true (connected) / false. */
 export function subscribe(onChange, onStatus) {
   const channel = sb.channel('daytask-sync')

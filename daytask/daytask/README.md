@@ -80,6 +80,48 @@ To check before building an automatic source:
 
 It looks for an action-items heading (Action Items, Next Steps, To-dos, Follow-ups, with or without `#`) and reads bullets until the next section. Owners are recognised as `Derrick: …`, `Derrick to …`, `… (Derrick)`, `[Derrick] …`, `@Derrick`, a `**Derrick**` label, or a `- Derrick` bullet with items indented under it. Indented sub-bullets become the task's note, along with the meeting title. Checked-off items (`[x]`) are skipped. `by Friday`, `tomorrow`, `by 11/5`, `by Nov 5`, `EOD` and `next week` set the due date. `#work` or `#home` sets the list; otherwise the task lands in **Needs sorting** and asks Work or Home. Items for other people or with no owner are listed with an Add anyway button. Re-pasting the same notes doesn't create duplicates. If there's no action-items heading, only checkbox lines are read. The names that count as you are set in Settings.
 
+## Skylight integration
+
+The **Import** page has a **Pull from Skylight** button. It adds your unfinished Skylight Calendar chores (the chore chart, called Tasks in newer Skylight apps) to **Home** as **High** priority, plus unfinished items from any Skylight lists you name in Settings > Imports. Pressing it again only adds new ones.
+
+What it pulls:
+- Chores assigned to the chore-chart profiles named in Settings > Imports > "Names that mean you" (Derrick by default).
+- One-time chores that are overdue (up to 90 days back) or due in the next 30 days, with their due date.
+- Repeating chores: only the next one from today on, so a daily chore is one task, not dozens. Once it's checked off in Skylight, the next pull brings the next one.
+- Items on the lists named in "Skylight lists to include" (none by default). These have no due date.
+- Each task's note says where it came from, and it shows a Skylight label.
+
+It's one-way: checking a task off in DayTask doesn't check it off in Skylight.
+
+**Unofficial API.** Skylight has no public API. This uses the private API the Skylight phone app uses (`app.ourskylight.com`), so it can stop working if Skylight changes it. I couldn't reach Skylight while building this, so the request and response shapes are from what's publicly known about that API and are tested only against a fake. If the first real pull fails, the error message says which step failed (login, calendars, profiles, chores, lists).
+
+How it fits together:
+- `supabase/functions/skylight/` is a Supabase Edge Function. Browsers can't call Skylight directly, and this keeps your Skylight password out of the app. `skylight.js` holds everything that knows Skylight's API (unit-tested with a fake); `index.ts` checks you're signed in and allowed, then calls it.
+- `web/js/integrations/skylight/importer.js` turns the items into tasks and skips ones already imported (same import log as Granola).
+
+### Skylight setup (once)
+
+Needs Node.js. Run these from the folder with `supabase/` in it. Your project ref is the part of your Supabase URL before `.supabase.co` (see `web/config.js`).
+
+1. Run `supabase/migrations/011_skylight_source.sql` in the Supabase SQL Editor. It lets tasks be marked as from Skylight.
+2. Log in and link the project:
+   ```
+   npx supabase login
+   npx supabase link --project-ref YOUR-PROJECT-REF
+   ```
+3. Store your Skylight login and who may use it as secrets. `SKYLIGHT_ALLOWED_EMAILS` is the email you sign in to DayTask with:
+   ```
+   npx supabase secrets set SKYLIGHT_EMAIL="you@example.com" SKYLIGHT_PASSWORD="your-skylight-password" SKYLIGHT_ALLOWED_EMAILS="you@example.com"
+   ```
+   If your Skylight account has more than one calendar, also set `SKYLIGHT_FRAME="Calendar name"`; otherwise the first one is used.
+4. Deploy the function:
+   ```
+   npx supabase functions deploy skylight
+   ```
+5. In DayTask: Settings > Imports, check your name and add any list names, Save. Then Import > **Pull from Skylight**.
+
+To change the Skylight password later, repeat step 3 (no redeploy needed).
+
 ## Project structure
 
 ```
@@ -87,6 +129,7 @@ daytask/
   README.md
   package.json                  test script (node --test)
   supabase/schema.sql           tables, row-level security, realtime
+  supabase/functions/skylight/  Edge Function: logs in to Skylight, returns your chores
   web/                          the app (deploy this folder)
     index.html  styles.css  manifest.webmanifest  icon.svg
     config.js                   your Supabase URL and anon key
@@ -110,6 +153,8 @@ daytask/
         parser.js               notes to action items (pure)
         importer.js             action items to tasks
         sources.js              import sources registry
+      integrations/skylight/
+        importer.js             Skylight items to Home tasks
   desktop/                      Windows always-on-top shell
     DayTask.Desktop.csproj  Program.cs  MainForm.cs  DesktopSettings.cs  desktop.json
   tests/
@@ -126,7 +171,7 @@ daytask/
 4. Authentication settings: turn off new sign-ups so no one else can register.
 5. Project Settings, API: copy the Project URL and the anon public key.
 
-**Upgrading an existing database:** run the files in `supabase/migrations/` you haven't run yet, in order, in the SQL Editor: `002_optional_due_date.sql` (optional due dates), `003_subtasks.sql` (subtasks), `004_start_date.sql` (start dates), `005_daily_tasks.sql` (daily tasks), `006_status.sql` (status), `007_time_tracking.sql` (time tracking: a new table), `008_subtask_timers.sql` (subtask timers) and `009_app_list.sql` (App list). Running the updated `schema.sql` again does the same thing.
+**Upgrading an existing database:** run the files in `supabase/migrations/` you haven't run yet, in order, in the SQL Editor: `002_optional_due_date.sql` (optional due dates), `003_subtasks.sql` (subtasks), `004_start_date.sql` (start dates), `005_daily_tasks.sql` (daily tasks), `006_status.sql` (status), `007_time_tracking.sql` (time tracking: a new table), `008_subtask_timers.sql` (subtask timers), `009_app_list.sql` (App list), `010_lists_and_days_off.sql` (your own lists, days off) and `011_skylight_source.sql` (Skylight import). Running the updated `schema.sql` again does the same thing.
 
 ### 2. Configure
 Put both values in `web/config.js`.
@@ -188,6 +233,8 @@ All rules live in `web/js/core/schedule.js`:
 - `npm test`: 75 unit tests for the desktop window width matching the page width and the shell wiring every always-on-top toggle, several timers at once (alongside, stopping chosen ones, overlapping time), the App list (its section after Work and Home, carry-over like Home), time tracking (subtask timers kept apart from their task's, midnight and daylight-saving splits, switching and resuming timers, corrections, adding time, typing durations, Monday weeks, stopping at the end of work hours incl. extensions and days off, stable ids when two devices split the same timer), time entries in the offline outbox, statuses (cleaning, subtasks, kept when nested, suggestions led by your own list, the dropdown's matches-then-everything grouping, the status list setting), daily tasks (their section, done-for-today, work-days-only, fresh subtasks, their Calendar days, staying out of reminders, their colour), extending the work day (button timing, automatic switch, repeated and custom extensions, the reopen question, Home on top at the end of work hours with Extend day putting Work back), the offline outbox (combining, cancelling, replaying, which errors retry), the service worker covering every app file and the page loading nothing from other sites, colour contrast and theme settings, turning a task into subtasks, subtask placement by date with your order winning afterwards, carry-over (work vs home timing, weekends, subtasks, ordering, drag groups), the next-subtask-due lookup, subtasks (including their due dates and importance in reminders and the calendar), work-hour modes, weekends, both calendar modes, due status and the reminder window, the due-soon list, placement by due date and priority (including no due date), manual-order keys, list order, Granola owner formats, notes, checkboxes, due phrases, aliases, and import de-duplication.
 - `tests/e2e/offline.py` (22 checks, including the Offline status sitting level with the work-hours line and the header height staying fixed): a real service worker on localhost; the desktop goes offline, reloads, adds, checks off, renames, adds a subtask, adds and deletes a task and changes settings; closes and reopens offline; the phone edits the same task meanwhile; then it reconnects. It checks that nothing reaches Supabase while offline, the queue survives reopening, both devices' edits are kept, and nothing is duplicated.
 - `tests/e2e/run.py`: a real browser with a desktop page (with a stand-in for the Windows shell) and a phone page sharing one fake backend, clock pinned to Monday 07:30, 10:00 and 17:30 Central. It checks 339 behaviours, including: optional due dates, far-off tasks listed immediately, due badges, the Windows notification on every open (and never from adding a task, restoring the window or a new day), the Shown/Hidden-on-open option (saved, applied on next open on desktop and phone, Show still works, notification unaffected), the banner staying hidden through minimize/restore and a new day until Show or a reopen, the reminder setting, overdue display, drag reorder, phone sync, Granola import, subtasks (rapid entry, checking off, folding, rename, remove, drag reorder, phone sync, the all-done prompt, subtask due dates and High in the list, banner, phone and calendar), unsaved Settings surviving a sync update, dragging a task onto another (hover highlight, the popup, Cancel, Escape, Add, Undo), the header keeping its height while a change syncs (and a quick sync showing no message), dragging a task into the first spot right below the carried-over ones (both drop points, and it stays after reopening), carry-over across Monday work hours, Monday evening and Tuesday morning (pinned on top, most overdue first, home vs work timing, no dragging above it, re-dating and checking off end it), subtask due date when adding, subtask ordering (dates placing subtasks, dragging a later-dated and an undated subtask above dated ones and it staying, other edits not moving anything, checked-off to the bottom, unchecking slotting back by date, phone order), the Next line on undated tasks, colours (live preview, discard, save, phone sync, readable text for pale or bright picks, forced dark theme, reset), no sideways scrolling in the narrow window, the App list (no section until it has tasks, App in the add form with the Daily toggle hidden, its section after Work and Home, no timers on App tasks or their subtasks, no Repeats in the editor, subtasks, reordering by dropping on the top edge of a long-named task with the row keeping its size, moving a daily task with a running timer to App, App in "Which list?", Calendar with its own dot, not offered for logging time, colour), the pinned header and tabs (still at the top when scrolled to the bottom, a focused field not hidden under them, tabs usable while scrolled, on every tab), "By task" staying open through a refresh, several timers (▶ starts at once when nothing runs; otherwise the popup lists running timers ticked to stop, unticking starts alongside, both clocks count, header +1, listing and stopping one or all from the header, a task's ■ stops only its timer, Cancel), time tracking (subtask timers: their own buttons and times, the task's time untouched, switching between a task and its subtasks, checking a subtask off stops it, Time tab lines under their task, totals including them, correcting a subtask's time, week totals; start, live clock on the task and in the header, starting another stops the first, resuming adds on, checking off stops it, the Time tab's days, totals and week total, correcting a time, adding time, totals by task, earlier weeks, stopping at the end of work hours, stopped at 5:00 PM even when the app was closed overnight, a timer started after hours keeps running, stopping from the header), statuses (Status toggles: no box until on, names full width until then, box beside the name and focused when on, off removes the status, subtask toggles fitting on one line; set while adding, the add form box hiding again, nothing shown when blank, the box always in the editor and right of the name on the same line for tasks and subtasks, no sideways scrolling on the phone, pill to the right of and level with the name, tapping it to edit, long ones shortened without sideways scrolling, subtask statuses, phone sync, clearing, colour; the status list: not dropping open when the box appears, the whole list on a tap, typing filtering on top with the divider and the whole list underneath, nothing matching, arrows and Enter, tapping one, the down arrow reopening, Escape keeping what was typed; Settings, Statuses: the standard list, saving a tidied de-duplicated list, Status boxes then offering it, the reset button), daily tasks (no section until one exists, adding with the Daily toggle, Work and Home sections above the normal tasks, checking off for today, progress, not in Done today, dragging, no dropping into another task, subtasks, Repeats in the editor both ways, phone, on the Calendar (today with progress and check-off, other days unchecked and disabled with fresh subtasks, a single dot, work-days-only on Saturday, not before they were added), colour, unchecked the next day, work-days-only on Saturday), extending the work day (button near the end, default and custom amounts, Work kept on top, the button returning, the reopen popup's two choices, the automatic switch, the settings and a longer button window, pushing the end out after the switch to Home on this device and from the other one, both popup choices, a later end replacing an earlier switch, the popup's ×, Cancel link and Escape undoing a mistaken time while keeping it in the form, the Reset lists button clearing a switch or an extension and saving unsaved hours first), start dates (Calendar fills Starts, saved with or without Due, shown on the start day, off the Tasks list until then with a note and link, clearing it in the editor, joining the list on the day), calendar scheduling, both calendar modes and the calendar list matching the Tasks order, and after-hours ordering with no due date changed. Setup instructions are at the top of the file.
+
+- `tests/skylight.test.js` (unit) and `tests/e2e/skylight.py` (browser, 11 checks): the Skylight reader against a fake Skylight API (login, profiles by name, chores, repeating chores, lists, error messages) and the Import page button (tasks in Home as High, no duplicates on a second pull, errors shown plainly, the Skylight label).
 
 ### Manual (about 15 minutes, with real Supabase)
 1. Desktop: add three work tasks and one home task; drag to reorder; restart the shell and confirm the order and window position held.
