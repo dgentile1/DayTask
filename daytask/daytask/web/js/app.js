@@ -67,7 +67,7 @@ try { localStorage.removeItem('daytask.foldedSubtasks'); } catch { /* the old pe
 // Which Today sections (work / home / app) are collapsed, and the mode they were last set for,
 // so a flip that happened while the app was closed is still applied on the next launch. Per device.
 const SECTIONS_KEY = 'daytask.collapsedSections';
-const COLLAPSIBLE = ['work', 'home', 'app'];
+const COLLAPSIBLE = ['work', 'home', 'app', 'skylight']; // 'skylight': the Skylight block inside Home
 const isCollapsibleKey = (k) => COLLAPSIBLE.includes(k) || /^c-[a-z0-9]{4,16}$/.test(k); // plus your own lists
 const sectionState = (() => {
   try {
@@ -1005,10 +1005,13 @@ function section(key, title, tasks, { secondary = false, emptyText = null, sorta
       <ul class="tasks sortable daily-list" data-list="daily-${key}">${daily.map((t) => taskRow(t, { drag: true, dailyDay })).join('')}</ul>
     </div>` : '';
   // Skylight tasks (Home): their own block right after Daily, reordered among themselves.
+  // It folds up on its own (remembered on this device, the same on Tasks and the Calendar).
+  const skyFolded = sectionState.collapsed.has('skylight');
   const skyBlock = skylight.length ? `
-    <div class="sky-block">
-      <h3 class="sky-head">Skylight <span class="count">${skylight.length}</span></h3>
-      <ul class="tasks sortable sky-list" data-list="skylight-${key}">${skylight.map((t) => taskRow(t, { drag: true, skylight: true })).join('')}</ul>
+    <div class="sky-block${skyFolded ? ' collapsed' : ''}">
+      <h3 class="sky-head"><button class="section-toggle" data-act="toggle-section" data-section="skylight" aria-expanded="${!skyFolded}" aria-controls="sky-list-${esc(key)}">
+        <span class="chev" aria-hidden="true">▾</span><span>Skylight</span> <span class="count">${skylight.length}</span></button></h3>
+      <ul class="tasks sortable sky-list" id="sky-list-${esc(key)}" data-list="skylight-${key}"${skyFolded ? ' hidden' : ''}>${skylight.map((t) => taskRow(t, { drag: true, skylight: true })).join('')}</ul>
     </div>` : '';
   const blocks = dailyBlock + skyBlock;
   const hasBlocks = daily.length || skylight.length;
