@@ -187,6 +187,23 @@ with sync_playwright() as p:
     check('added 2 tasks to Home' in pg.inner_text('body'), 'a message says what the automatic pull added')
     check(pg.locator('li.task', has_text='Take out trash').locator('.src', has_text='Skylight').count() == 1, 'task shows a Skylight label')
     check(pg.locator('.sky-error').count() == 0, 'no red box when the pull works')
+    # --- Home: Daily, then the Skylight block, then the regular Home tasks
+    pg.click('#add [data-ctx="home"]'); pg.click('#add [data-daily]')
+    pg.fill('#add input[name=title]', 'Take vitamins'); pg.press('#add input[name=title]', 'Enter'); pg.wait_for_timeout(300)
+    pg.click('#add [data-ctx="home"]')
+    pg.fill('#add input[name=title]', 'Fix porch light'); pg.press('#add input[name=title]', 'Enter'); pg.wait_for_timeout(300)
+    order = pg.evaluate("""() => { const s = document.querySelector('ul[data-list="skylight-home"]')?.closest('section');
+      if (!s) return null;
+      return [...s.querySelectorAll('.daily-block, .sky-block, ul[data-list="home"]')].map((e) => e.className.split(' ')[0] === 'tasks' ? 'home' : e.className); }""")
+    check(order == ['daily-block', 'sky-block', 'home'], f'Home: Daily, then Skylight, then regular tasks: {order}')
+    sky = pg.eval_on_selector_all('ul[data-list="skylight-home"] .t', 'els => els.map(e => e.textContent)')
+    reg = pg.eval_on_selector_all('ul[data-list="home"] .t', 'els => els.map(e => e.textContent)')
+    check(sorted(sky) == ['Call plumber', 'Take out trash'] and reg == ['Fix porch light'], f'Skylight tasks only in their block: {sky} / {reg}')
+    head = ' '.join(pg.inner_text('.sky-head').split())
+    check(head == 'Skylight 2', f'Skylight heading with count: {head!r}')
+    home_count = pg.inner_text('[data-section="home"] .count').strip()
+    check(home_count == '4', f'Home count includes Daily and Skylight: {home_count!r}')
+    pg.screenshot(path=os.path.join(HERE, 'skylight-block.png'), full_page=True)
     # --- Settings > Imports: list names and the switch
     pg.click('.tabs [data-view="settings"]'); pg.wait_for_timeout(200)
     check(pg.locator('input[name=skylightAutoPull]').is_checked(), '"Pull from Skylight when the app opens" is on by default')

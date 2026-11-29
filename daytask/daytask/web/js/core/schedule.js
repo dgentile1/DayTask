@@ -493,6 +493,9 @@ export function buildTodayView(tasks, state, { includeNotStarted = false, catego
   const later = tasks.filter((t) => !t.completedAt && !isDaily(t) && !started(t));
   // Daily tasks: their own section at the top of Work / Home, checked ones stay (crossed off) for the day.
   const daily = tasks.filter((t) => !t.completedAt && dailyShowsToday(t, state)).sort(bySortKey);
+  // Skylight tasks in Home: their own block between Daily and the rest, in your order. Overdue ones
+  // stay in it (not pinned with Home's carried-over tasks).
+  const isSky = (t) => t.source === 'skylight' && t.context === 'home';
   return {
     startsLater: later.sort((a, b) => a.startDate.localeCompare(b.startDate) || bySortKey(a, b)),
     // Your own lists come after Work and Home (in the order set in Settings); App always comes last.
@@ -504,7 +507,8 @@ export function buildTodayView(tasks, state, { includeNotStarted = false, catego
         : daily.filter((t) => ctxOf(t) === key)),
     dailyDone: (list) => list.filter((t) => dailyDoneToday(t, state.today)).length,
     work: listOrder(open.filter((t) => t.context === 'work'), state),
-    home: listOrder(open.filter((t) => t.context === 'home'), state),
+    home: listOrder(open.filter((t) => t.context === 'home' && !isSky(t)), state),
+    skylightHome: open.filter(isSky).sort(bySortKey),
     app: listOrder(open.filter((t) => t.context === 'app'), state),
     ...Object.fromEntries(customIds.map((id) => [id, listOrder(open.filter((t) => t.context === id), state)])),
     unsorted: listOrder(open.filter((t) => !ctxOf(t)), state),

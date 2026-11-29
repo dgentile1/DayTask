@@ -456,6 +456,11 @@ ul.subtasks { list-style: none; margin: -4px 0 0; padding: 0 12px 8px 66px; disp
 }
 .daily-head .count { color: var(--muted); font-weight: 400; font-size: .82rem; }
 .task.is-daily { border-left-color: var(--daily); }
+
+/* Skylight tasks: their own block in Home, between Daily and the rest */
+.sky-block { margin-bottom: 8px; }
+.sky-head { margin: 0 14px 4px; font-size: .9rem; color: var(--home-text); display: flex; align-items: baseline; gap: 8px; }
+.sky-head .count { color: var(--muted); font-weight: 400; font-size: .82rem; }
 .task.daily-done .title-btn .t { text-decoration: line-through; color: var(--muted); }
 .meta .daily-days { color: var(--daily-text); }
 .toggle.daily-toggle[aria-pressed="true"] { background: var(--daily); border-color: var(--daily); color: var(--on-daily); }

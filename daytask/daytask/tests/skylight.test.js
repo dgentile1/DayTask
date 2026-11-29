@@ -231,3 +231,21 @@ test('settings: pulling from Skylight when the app opens is on unless turned off
   assert.equal(normalizeSettings({ skylightAutoPull: false }).skylightAutoPull, false);
   assert.equal(normalizeSettings({ skylightAutoPull: 'yes' }).skylightAutoPull, true);
 });
+
+test('Home view: Skylight tasks in their own block, in your order, overdue ones included', async () => {
+  const { buildTodayView, scheduleState } = await import('../web/js/core/schedule.js');
+  const st = scheduleState(new Date('2026-11-04T19:00:00-06:00'), normalizeSettings({ timezone: 'America/Chicago' })); // Wed evening
+  const t = (id, extra) => ({ id, title: id, context: 'home', sortKey: 0, createdAt: '2026-10-01T12:00:00Z', subtasks: [], ...extra });
+  const tasks = [
+    t('chores', { sortKey: 1000 }),
+    t('sky-late', { source: 'skylight', sortKey: 3000, dueDate: '2026-10-20' }), // overdue
+    t('sky-today', { source: 'skylight', sortKey: 2000, dueDate: '2026-11-04' }),
+    t('sky-work', { source: 'skylight', context: 'work', sortKey: 500 }),        // moved to Work: a normal task there
+    t('sky-done', { source: 'skylight', sortKey: 100, completedAt: '2026-11-04T10:00:00Z', completedOn: '2026-11-04' }),
+    t('old-home', { sortKey: 4000, dueDate: '2026-10-01' }),                     // carried over: pinned in the regular list
+  ];
+  const v = buildTodayView(tasks, st);
+  assert.deepEqual(v.skylightHome.map((x) => x.id), ['sky-today', 'sky-late']); // your order; overdue not pinned first
+  assert.deepEqual(v.home.map((x) => x.id), ['old-home', 'chores']);
+  assert.deepEqual(v.work.map((x) => x.id), ['sky-work']);
+});

@@ -838,7 +838,7 @@ function wireAddForm() {
 }
 
 // ---------------------------------------------------------------- task rows
-function taskRow(t, { drag = true, showDate = false, showContext = false, grouped = false, dailyDay = null } = {}) {
+function taskRow(t, { drag = true, showDate = false, showContext = false, grouped = false, dailyDay = null, skylight = false } = {}) {
   const daily = isDaily(t);
   // On the Calendar, a daily task on a day other than today can't be checked off from there.
   const otherDay = daily && dailyDay && dailyDay !== state.sched.today;
@@ -874,7 +874,7 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
   const hiddenCount = live.length - shown.length;
   const showSubs = shown.length && !open && !t.completedAt && !dailyDone;
   return `
-  <li class="task ${ctx}${live.length ? ' has-subs' : ''}${t.completedAt ? ' done' : ''}${daily ? ' is-daily' : ''}${dailyDone ? ' daily-done' : ''}${drag ? '' : ' no-drag'}${carry.carried ? ' is-carried' : ''}" data-id="${esc(t.id)}" data-group="${esc(daily ? 'daily' : dragGroup(t, state.sched))}">
+  <li class="task ${ctx}${live.length ? ' has-subs' : ''}${t.completedAt ? ' done' : ''}${daily ? ' is-daily' : ''}${dailyDone ? ' daily-done' : ''}${drag ? '' : ' no-drag'}${carry.carried && !skylight ? ' is-carried' : ''}" data-id="${esc(t.id)}" data-group="${esc(daily ? 'daily' : skylight ? 'skylight' : dragGroup(t, state.sched))}">
     <div class="row">
       ${drag ? '<span class="drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span>' : ''}
       <input type="checkbox" class="check" data-act="done" ${t.completedAt || dailyDone ? 'checked' : ''}${otherDay ? ' disabled title="Daily tasks are checked off on the day"' : ''} aria-label="Mark ${esc(t.title)} done${daily ? ' for today' : ''}">
@@ -995,8 +995,8 @@ function editor(t) {
     </div>`;
 }
 
-function section(key, title, tasks, { secondary = false, emptyText = null, sortable = true, daily = [], dailyDone = 0, dailyDay = null, collapsible = false } = {}) {
-  if (!tasks.length && !daily.length && !emptyText) return '';
+function section(key, title, tasks, { secondary = false, emptyText = null, sortable = true, daily = [], dailyDone = 0, dailyDay = null, collapsible = false, skylight = [] } = {}) {
+  if (!tasks.length && !daily.length && !skylight.length && !emptyText) return '';
   // Daily tasks: their own block at the top of the list, only once there's at least one.
   const dailyBlock = daily.length ? `
     <div class="daily-block">
@@ -1004,10 +1004,18 @@ function section(key, title, tasks, { secondary = false, emptyText = null, sorta
         ? `${dailyDone} of ${daily.length} done today` : `${daily.length} daily`}</span></h3>
       <ul class="tasks sortable daily-list" data-list="daily-${key}">${daily.map((t) => taskRow(t, { drag: true, dailyDay })).join('')}</ul>
     </div>` : '';
+  // Skylight tasks (Home): their own block right after Daily, reordered among themselves.
+  const skyBlock = skylight.length ? `
+    <div class="sky-block">
+      <h3 class="sky-head">Skylight <span class="count">${skylight.length}</span></h3>
+      <ul class="tasks sortable sky-list" data-list="skylight-${key}">${skylight.map((t) => taskRow(t, { drag: true, skylight: true })).join('')}</ul>
+    </div>` : '';
+  const blocks = dailyBlock + skyBlock;
+  const hasBlocks = daily.length || skylight.length;
   // Today's Work, Home and App lists fold up under their heading; the count stays visible.
   if (collapsible) {
     const isCollapsed = sectionState.collapsed.has(key);
-    const count = tasks.length + daily.length;
+    const count = tasks.length + daily.length + skylight.length;
     const head = `<h2><button class="section-toggle" data-act="toggle-section" data-section="${esc(key)}" aria-expanded="${!isCollapsed}" aria-controls="section-${esc(key)}">
       <span class="chev" aria-hidden="true">▾</span><span class="section-title${/^c-/.test(key) ? ` ctx-${esc(key)}` : ''}">${esc(title)}</span> <span class="count">${count || ''}</span></button></h2>`;
     if (isCollapsed) return `<section class="section collapsed${secondary ? ' secondary' : ''}">${head}<div id="section-${esc(key)}" hidden></div></section>`;
@@ -1015,20 +1023,20 @@ function section(key, title, tasks, { secondary = false, emptyText = null, sorta
   <section class="section${secondary ? ' secondary' : ''}">
     ${head}
     <div id="section-${esc(key)}">
-    ${dailyBlock}
+    ${blocks}
     ${tasks.length
       ? `<ul class="tasks${sortable ? ' sortable' : ''}" data-list="${key}">${tasks.map((t) => taskRow(t, { drag: sortable })).join('')}</ul>`
-      : daily.length ? '' : `<p class="empty">${esc(emptyText)}</p>`}
+      : hasBlocks ? '' : `<p class="empty">${esc(emptyText)}</p>`}
     </div>
   </section>`;
   }
   return `
   <section class="section${secondary ? ' secondary' : ''}">
     <h2>${esc(title)} <span class="count">${tasks.length || ''}</span></h2>
-    ${dailyBlock}
+    ${blocks}
     ${tasks.length
       ? `<ul class="tasks${sortable ? ' sortable' : ''}" data-list="${key}">${tasks.map((t) => taskRow(t, { drag: sortable })).join('')}</ul>`
-      : daily.length ? '' : `<p class="empty">${esc(emptyText)}</p>`}
+      : hasBlocks ? '' : `<p class="empty">${esc(emptyText)}</p>`}
   </section>`;
 }
 
@@ -1072,7 +1080,7 @@ function todayHtml() {
       continue;
     }
     const daily = key === 'work' ? v.dailyWork : v.dailyHome;
-    const opts = { daily, dailyDone: v.dailyDone(daily), collapsible: true };
+    const opts = { daily, dailyDone: v.dailyDone(daily), collapsible: true, skylight: key === 'home' ? v.skylightHome : [] };
     if (primary) parts.push(section(key, label, list, { ...opts, emptyText: key === 'work' ? 'No work tasks left today.' : 'Nothing on the home list.' }));
     // "for the next work day" only once today's work is over (or on a day off), not before work starts.
     else parts.push(section(key, key === 'work' && (state.sched.workDayOver || !state.sched.isWorkday) ? 'Work, for the next work day' : label, list, { ...opts, secondary: true }));
@@ -1125,7 +1133,7 @@ function calendarHtml() {
   const v = buildTodayView(tasksForDay(state.tasks, c.selected, dayOpts), state.sched, { includeNotStarted: true, categories: cats() });
   const dayDaily = dailyForDay(state.tasks, c.selected, dailyOpts);
   const isToday = c.selected === state.sched.today;
-  const total = v.order.reduce((sum, key) => sum + v[key].length, v.unsorted.length) + dayDaily.length;
+  const total = v.order.reduce((sum, key) => sum + v[key].length, v.unsorted.length) + dayDaily.length + v.skylightHome.length;
   const lists = [section('cal-none', 'Needs sorting', v.unsorted)];
   const dailyKey = (t) => (knownCtx(t.context) && t.context !== 'app' ? t.context : 'home'); // a daily task's list on the Calendar
   for (const key of v.order) {
@@ -1134,6 +1142,7 @@ function calendarHtml() {
       daily,
       dailyDone: isToday ? daily.filter((t) => dailyDoneToday(t, state.sched.today)).length : 0,
       dailyDay: c.selected,
+      skylight: key === 'home' ? v.skylightHome : [],
     }));
   }
   const pressed = (m) => `aria-pressed="${mode === m}"`;
