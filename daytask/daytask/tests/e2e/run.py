@@ -4,6 +4,8 @@ Run: cd tests/e2e && npm i sortablejs@1.15.2 && pip install playwright && playwr
 import json, uuid, re, sys, os
 HERE = os.path.dirname(os.path.abspath(__file__))
 from playwright.sync_api import sync_playwright
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from settings_popups import settings_aware  # Settings fields live in popups
 
 WEB = os.path.join(HERE, '..', '..', 'web')
 db = {'tasks': [], 'user_settings': [], 'import_log': [], 'time_entries': []}
@@ -87,7 +89,7 @@ window.__hostMsgs = [];
 
 def open_page(browser, w, h, when, name, scheme='light', desktop_host=False, ctx=None):
     ctx = ctx or browser.new_context(viewport={'width': w, 'height': h}, timezone_id='America/Chicago', color_scheme=scheme)
-    pg = ctx.new_page()
+    pg = settings_aware(ctx.new_page())
     pg.clock.set_fixed_time(when)
     if desktop_host: pg.add_init_script(HOST_MOCK)
     pg.on('pageerror', lambda e: errors.append(f'{name}: {e}'))
@@ -500,8 +502,9 @@ with sync_playwright() as p:
     default_band = band_rgb(desk)
     desk.click('.tabs [data-view="settings"]')
     pick(desk, 'work', '#ffe066')
-    last = desk.evaluate("[...document.querySelectorAll('#settings-form button, #settings-form input')].filter(e => e.type !== 'hidden').pop().textContent")
-    check(last == 'Save settings', f'Save settings is the last control in Settings: {last!r}')
+    lasts = desk.evaluate("""[...document.querySelectorAll('dialog.settings-dlg')].map((d) =>
+      [...d.querySelectorAll('button, input')].filter((e) => e.type !== 'hidden').pop().textContent)""")
+    check(lasts == ['Save', 'Save', 'Save', 'Save', 'Close'], f'every Settings popup ends with Save (Account: Close): {lasts!r}')
     desk.screenshot(path=os.path.join(HERE, 'settings.png'), full_page=True)
     check(band_rgb(desk) == 'rgb(255, 224, 102)' and band_text(desk) == 'rgb(17, 17, 17)',
           f'live preview: pale yellow band with dark text ({band_rgb(desk)}, {band_text(desk)})')

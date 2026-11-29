@@ -106,6 +106,10 @@ function toast(msg, action) {
   const el = $('#toast');
   el.innerHTML = esc(msg) + (action ? ` <button type="button">${esc(action.label)}</button>` : '');
   if (action) el.querySelector('button').onclick = () => { el.classList.remove('show'); action.run(); };
+  // A popover sits in the browser's top layer, so the message shows in front of an open popup too.
+  if (typeof el.showPopover === 'function') {
+    try { if (el.matches(':popover-open')) el.hidePopover(); el.showPopover(); } catch { /* not supported */ }
+  }
   el.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), action ? 6000 : 3500);
@@ -1038,7 +1042,7 @@ function renderView() {
   else if (state.view === 'calendar') view.innerHTML = calendarHtml();
   else if (state.view === 'import') view.innerHTML = importHtml();
   else if (state.view === 'time') view.innerHTML = timeHtml();
-  else view.innerHTML = settingsHtml();
+  else { view.innerHTML = settingsHtml(); showSettingsDialog(); }
   initSortables(view);
   initSubtaskSortables(view);
 }
@@ -1474,11 +1478,39 @@ function daysOffSettingsHtml(s) {
     <p class="hint" style="margin:0">A holiday that lands on a weekend isn't moved. If you get the Friday or Monday off instead, add that day above.</p>`;
 }
 
+/** The Settings groups: each is a button on the Settings page that opens a popup. */
+const SETTINGS_GROUPS = [
+  { id: 'hours', title: 'Work hours & time off' },
+  { id: 'tasks', title: 'Tasks' },
+  { id: 'imports', title: 'Imports' },
+  { id: 'look', title: 'Appearance' },
+  { id: 'account', title: 'Account & About' },
+];
+let settingsGroup = null; // the open Settings popup, kept open across redraws (e.g. a sync update)
+
+function settingsSummary(id, s) {
+  const names = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  if (id === 'hours') {
+    const d = s.workDays;
+    const run = d.length > 2 && d.every((x, i) => i === 0 || x === d[i - 1] + 1);
+    const days = !d.length ? 'No work days' : run ? `${names[d[0]]}–${names[d[d.length - 1]]}` : d.map((x) => names[x]).join(', ');
+    const off = s.daysOff.length + s.holidays.length;
+    return `${days}, ${formatClock(s.workStart)}–${formatClock(s.workEnd)}${off ? ` · ${off} day${off === 1 ? '' : 's'} off` : ''}`;
+  }
+  if (id === 'tasks') {
+    const lists = s.categories.length;
+    return `${lists ? `${lists} list${lists === 1 ? '' : 's'} of your own` : 'Work, Home and App'} · statuses · reminders ${s.dueSoonDays ? `${s.dueSoonDays} day${s.dueSoonDays === 1 ? '' : 's'} ahead` : 'on the day'}`;
+  }
+  if (id === 'imports') return `Granola and Skylight · pull on open ${s.skylightAutoPull ? 'on' : 'off'}`;
+  if (id === 'look') return `Colors · ${{ auto: 'match device', light: 'light', dark: 'dark' }[s.theme]}${host.available ? ' · desktop window' : ''}`;
+  return `Sign out · version ${WEB_VERSION}`;
+}
+
 function settingsHtml() {
   const s = state.settings;
   const names = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  return `
-  <form class="panel" id="settings-form">
+  const body = {
+    hours: `
     <h2>Work hours</h2>
     <div class="two">
       <label>Start<input type="time" name="workStart" value="${esc(s.workStart)}" required></label>
@@ -1489,7 +1521,6 @@ function settingsHtml() {
     </div>
     <label>Time zone<input type="text" name="timezone" value="${esc(resolveTimeZone(s))}"></label>
     <p class="hint" style="margin:0">During work hours your work list is on top. After hours the home list moves to the top and work waits below for the next work day. Due dates never change on their own.</p>
-    ${daysOffSettingsHtml(s)}
     <h2>End of the work day</h2>
     <label>Show the Extend day button this many minutes before work ends
       <input type="number" name="extendPromptMinutes" min="1" max="120" step="1" value="${esc(s.extendPromptMinutes)}" required></label>
@@ -1514,6 +1545,15 @@ function settingsHtml() {
       <div><button type="button" class="plain" data-act="reset-day-order">Reset lists for today's hours</button></div>
       <p class="hint" style="margin:0">Clears today's Extend day or Switch to Home choice so Work and Home follow your work hours above (saving any changes here first). Your own task order isn't changed.</p>
     </div>
+    ${daysOffSettingsHtml(s)}
+`,
+    tasks: `
+    ${listsSettingsHtml(s)}
+    <h2>Statuses</h2>
+    <label>Your statuses, one per line
+      <textarea name="statusList" rows="5" placeholder="In progress&#10;Waiting" spellcheck="false">${esc(s.statusList.join('\n'))}</textarea></label>
+    <p class="hint" style="margin:0">Offered first, in this order, whenever you type a status on a task or subtask; statuses already in use follow them. Leave it empty to be offered only the ones you've used. ${esc(String(MAX_STATUS_LIST))} at most, ${esc(String(MAX_STATUS_LENGTH))} characters each.</p>
+    <div><button type="button" class="plain" data-act="status-list-reset">Reset to the standard list</button></div>
     <h2>Due date reminders</h2>
     <label>Remind me this many days before a due date
       <input type="number" name="dueSoonDays" min="0" max="30" step="1" value="${esc(s.dueSoonDays)}" required></label>
@@ -1524,19 +1564,16 @@ function settingsHtml() {
       <label><input type="radio" name="dueBannerStart" value="hidden" ${s.dueBannerStart === 'hidden' ? 'checked' : ''}> Hidden until I press Show</label>
     </fieldset>
     <p class="hint" style="margin:0">Applies the next time you open the app. While it's open, Hide and Show work the same either way.</p>
-    <h2>Statuses</h2>
-    <label>Your statuses, one per line
-      <textarea name="statusList" rows="5" placeholder="In progress&#10;Waiting" spellcheck="false">${esc(s.statusList.join('\n'))}</textarea></label>
-    <p class="hint" style="margin:0">Offered first, in this order, whenever you type a status on a task or subtask; statuses already in use follow them. Leave it empty to be offered only the ones you've used. ${esc(String(MAX_STATUS_LIST))} at most, ${esc(String(MAX_STATUS_LENGTH))} characters each.</p>
-    <div><button type="button" class="plain" data-act="status-list-reset">Reset to the standard list</button></div>
-    ${listsSettingsHtml(s)}
-    <h2>Imports</h2>
+`,
+    imports: `
+    <h2>Names</h2>
     <label>Names that mean you (comma separated)<input type="text" name="aliases" value="${esc(s.granolaAliases.join(', '))}"></label>
     <p class="hint" style="margin:0">Granola adds action items for these names. Skylight pulls chores for the chore-chart profiles with these names.</p>
     <label>Skylight lists to include (comma separated)<input type="text" name="skylightLists" value="${esc(s.skylightLists.join(', '))}" placeholder="None: chores only"></label>
     <p class="hint" style="margin:0">Unfinished items on these Skylight lists come in along with your chores. Use the list names exactly as Skylight shows them.</p>
     <label><input type="checkbox" name="skylightAutoPull" ${s.skylightAutoPull ? 'checked' : ''}> Pull from Skylight when the app opens</label>
-    ${host.available ? desktopSettingsHtml() : ''}
+`,
+    look: `
     <h2>Colors</h2>
     <div class="seg theme-seg" role="group" aria-label="Theme">
       ${[['auto', 'Match device'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) =>
@@ -1563,6 +1600,9 @@ function settingsHtml() {
     </div>
     <p class="hint" style="margin:0">Changes preview right away; Save settings keeps them on all your devices. Colours are adjusted slightly where needed so text stays readable.</p>
     <div><button type="button" class="plain" data-act="color-reset-all">Reset all colors</button></div>
+    ${host.available ? desktopSettingsHtml() : ''}
+`,
+    account: `
     <h2>Account</h2>
     <div><button type="button" class="plain" data-act="signout">Sign out</button></div>
     <h2>About</h2>
@@ -1571,8 +1611,46 @@ function settingsHtml() {
       ${host.available ? `<dt>Desktop app</dt><dd>${esc(state.shellVersion || 'older than 1.1.0')}</dd>` : ''}
       <dt>Loaded from</dt><dd>${esc(location.host)}</dd>
     </dl>
-    <div class="settings-save"><button class="primary" type="submit">Save settings</button></div>
+`,
+  };
+  const dialog = (g) => `
+    <dialog class="settings-dlg" id="sdlg-${g.id}" aria-labelledby="sdlg-${g.id}-title">
+      <div class="settings-dlg-head">
+        <h2 id="sdlg-${g.id}-title">${esc(g.title)}</h2>
+        <button type="button" class="link settings-x" data-act="settings-cancel" aria-label="Close" title="Close">×</button>
+      </div>
+      <div class="settings-dlg-body">${body[g.id]}</div>
+      <div class="settings-dlg-foot">
+        ${g.id === 'account'
+          ? '<button type="button" class="primary" data-act="settings-cancel">Close</button>'
+          : '<button type="button" class="plain" data-act="settings-cancel">Cancel</button><button class="primary" type="submit">Save</button>'}
+      </div>
+    </dialog>`;
+  return `
+  <form class="panel" id="settings-form">
+    <div class="settings-menu">
+      ${SETTINGS_GROUPS.map((g) => `
+      <button type="button" class="settings-btn" data-act="settings-open" data-group="${g.id}">
+        <span class="t">${esc(g.title)}</span><span class="d">${esc(settingsSummary(g.id, s))}</span><span class="chev" aria-hidden="true">›</span>
+      </button>`).join('')}
+    </div>
+    ${SETTINGS_GROUPS.map(dialog).join('')}
   </form>`;
+}
+
+/** Shows the Settings popup that's meant to be open (after a redraw replaced it). */
+function showSettingsDialog() {
+  if (state.view !== 'settings' || !settingsGroup) return;
+  const dlg = document.getElementById(`sdlg-${settingsGroup}`);
+  if (dlg && !dlg.open) dlg.showModal();
+}
+
+/** Cancel / × / Esc: close the popup and throw away its unsaved edits (and color preview). */
+function cancelSettingsDialog() {
+  settingsGroup = null;
+  if (settingsDirty) applyTheme(state.settings);
+  settingsDirty = false;
+  renderView();
 }
 
 // ---------------------------------------------------------------- drag and drop
@@ -2042,6 +2120,8 @@ function wireView() {
       case 'force-import': doImport([btn.dataset.fp]); break;
       case 'skylight-pull': doSkylightPull(); break;
       case 'skylight-error-close': state.skylightError = null; render(); break;
+      case 'settings-open': settingsGroup = btn.dataset.group; showSettingsDialog(); break;
+      case 'settings-cancel': cancelSettingsDialog(); break;
       case 'signout': {
         const n = sync.status().pending;
         if (n && !confirm(`${n} change${n === 1 ? ' hasn\'t' : 's haven\'t'} reached Supabase yet and will be lost if you sign out now. Sign out anyway?`)) break;
@@ -2155,6 +2235,13 @@ function wireView() {
     if (k) state.importDraft[k] = e.target.value;
   });
 
+  // Esc on a Settings popup works like Cancel ('cancel' doesn't bubble, so listen while capturing).
+  view.addEventListener('cancel', (e) => {
+    if (!e.target.classList?.contains('settings-dlg')) return;
+    e.preventDefault();
+    cancelSettingsDialog();
+  }, true);
+
   view.addEventListener('submit', (e) => {
     if (e.target.id !== 'settings-form') return;
     e.preventDefault();
@@ -2170,6 +2257,7 @@ function wireView() {
       state.settings = next;
       await tidyTasksForLists(prevSettings, next);
       settingsDirty = false;
+      settingsGroup = null;
       applyTheme(next);
       state.addCtxTouched = false;
       state.addCtx = null;
@@ -2515,6 +2603,7 @@ async function main() {
       state.view = b.dataset.view;
       state.expandedId = null;
       if (settingsDirty) applyTheme(state.settings); // leaving Settings without saving discards the edits and preview
+      settingsGroup = null;
       settingsDirty = false;
       if (state.view === 'today') $('#add').elements.start.value = '';
       if (state.view === 'calendar' && state.cal.selected) $('#add').elements.start.value = state.cal.selected > state.sched.today ? state.cal.selected : '';
