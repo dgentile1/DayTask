@@ -46,6 +46,7 @@ const state = {
   importBusy: false,
   skylightBusy: false,
   skylightResult: null, // { added, skipped, warnings, people, lists } from the last Skylight pull
+  skylightError: null,  // last Skylight pull's error, shown in a red box above the due-soon list until closed
 };
 let dragging = false;
 let pointerHeld = false; // finger/mouse down on a drag handle: don't redraw the list under it
@@ -191,6 +192,15 @@ function maybeSendDailyReminder() {
     `${i.priority === 'high' ? '(High) ' : ''}${i.subtask ? `${i.task.title} › ${i.title}` : i.title}: ${dueLabel(i).text.toLowerCase()}`);
   if (list.length > 4) lines.push(`and ${list.length - 4} more`);
   host.notify(`${list.length} item${list.length === 1 ? '' : 's'} due soon`, lines.join('\n'));
+}
+
+function skylightErrorHtml() {
+  if (!state.skylightError) return '';
+  return `
+  <div class="sky-error" role="alert">
+    <span><strong>Skylight pull failed.</strong> ${esc(state.skylightError)}</span>
+    <button class="link" data-act="skylight-error-close" aria-label="Close" title="Close">×</button>
+  </div>`;
 }
 
 function dueBannerHtml() {
@@ -1035,7 +1045,7 @@ function renderView() {
 
 function todayHtml() {
   const v = buildTodayView(state.tasks, state.sched, { categories: cats() });
-  const parts = [dueBannerHtml()];
+  const parts = [skylightErrorHtml(), dueBannerHtml()];
   if (state.sched.dayOff) parts.push(`<p class="day-off-note">Day off${state.sched.dayOff.name ? `: ${esc(state.sched.dayOff.name)}` : ''}. Home stays on top today.</p>`);
   if (v.startsLater.length) {
     const first = v.startsLater[0];
@@ -1525,6 +1535,7 @@ function settingsHtml() {
     <p class="hint" style="margin:0">Granola adds action items for these names. Skylight pulls chores for the chore-chart profiles with these names.</p>
     <label>Skylight lists to include (comma separated)<input type="text" name="skylightLists" value="${esc(s.skylightLists.join(', '))}" placeholder="None: chores only"></label>
     <p class="hint" style="margin:0">Unfinished items on these Skylight lists come in along with your chores. Use the list names exactly as Skylight shows them.</p>
+    <label><input type="checkbox" name="skylightAutoPull" ${s.skylightAutoPull ? 'checked' : ''}> Pull from Skylight when the app opens</label>
     ${host.available ? desktopSettingsHtml() : ''}
     <h2>Colors</h2>
     <div class="seg theme-seg" role="group" aria-label="Theme">
@@ -2030,6 +2041,7 @@ function wireView() {
       case 'import': doImport([]); break;
       case 'force-import': doImport([btn.dataset.fp]); break;
       case 'skylight-pull': doSkylightPull(); break;
+      case 'skylight-error-close': state.skylightError = null; render(); break;
       case 'signout': {
         const n = sync.status().pending;
         if (n && !confirm(`${n} change${n === 1 ? ' hasn\'t' : 's haven\'t'} reached Supabase yet and will be lost if you sign out now. Sign out anyway?`)) break;
@@ -2221,6 +2233,7 @@ function readSettingsForm(form) {
       timezone: f.timezone.value.trim() || null,
       granolaAliases: f.aliases.value.split(',').map((a) => a.trim()).filter(Boolean),
       skylightLists: f.skylightLists.value.split(','),
+      skylightAutoPull: f.skylightAutoPull.checked,
       dueSoonDays: Number(f.dueSoonDays.value),
       dueBannerStart: f.dueBannerStart.value,
       homeOnTopAt: f.homeOnTopAt.value,
@@ -2412,13 +2425,20 @@ async function doImport(force, payload = null) {
 }
 
 // ---------------------------------------------------------------- Skylight import
-async function doSkylightPull() {
+/**
+ * Pulls from Skylight. `auto` (when the app opens) stays quiet: a message only when tasks
+ * were added, and nothing at all if there's nothing to pull for or the device is offline.
+ * Any failure shows in the red box at the top of Tasks until closed or the next pull works.
+ */
+async function doSkylightPull({ auto = false } = {}) {
+  if (state.skylightBusy) return;
   if (!state.settings.granolaAliases.length && !state.settings.skylightLists.length) {
-    toast('Add your name (or a Skylight list) in Settings > Imports first.');
+    if (!auto) toast('Add your name (or a Skylight list) in Settings > Imports first.');
     return;
   }
+  if (auto && !navigator.onLine) return;
   state.skylightBusy = true;
-  render();
+  if (!auto) render();
   let res = null;
   try {
     res = await store.pullSkylight({
@@ -2427,17 +2447,20 @@ async function doSkylightPull() {
       today: state.sched.today,
     });
   } catch (err) {
+    state.skylightError = err.message;
     state.skylightResult = { added: [], skipped: [], warnings: [`Skylight: ${err.message}`] };
-    toast(`Skylight: ${err.message}`);
+    if (!auto) toast(`Skylight: ${err.message}`);
   }
   if (res) await guarded(async () => {
     const result = await runSkylightImport(res.items, {
+      userId,
       existingFingerprints: sync.existingImportFingerprints,
       addTask,
       logImport: sync.logImport,
     });
+    state.skylightError = null;
     state.skylightResult = { ...result, warnings: res.warnings || [] };
-    toast(`Skylight: added ${result.added.length} task${result.added.length === 1 ? '' : 's'} to Home`);
+    if (!auto || result.added.length) toast(`Skylight: added ${result.added.length} task${result.added.length === 1 ? '' : 's'} to Home`);
   });
   state.skylightBusy = false;
   render();
@@ -2464,6 +2487,7 @@ async function startApp(uid) {
   window.addEventListener('online', scheduleReload);
   await reload();
   askAboutExtension();
+  if (state.settings.skylightAutoPull) doSkylightPull({ auto: true }); // once per app open, in the background
   unsubscribe?.();
   unsubscribe = store.subscribe(scheduleReload, (ok) => { state.online = ok; renderBand(); });
   setInterval(() => guarded(async () => { await applySchedule(); render(); }), 60_000);

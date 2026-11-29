@@ -13,6 +13,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   timezone: null,            // null = this device's time zone
   granolaAliases: ['Derrick'],
   skylightLists: [],         // Skylight list names to pull along with your chores (Import > Skylight)
+  skylightAutoPull: true,    // pull from Skylight each time the app opens
   dueSoonDays: 3,            // remind this many days before a due date (0 = only on the day)
   calendarMode: 'due-only',  // 'due-only' | 'until-due'
   theme: 'auto',             // 'auto' (follow the device) | 'light' | 'dark'
@@ -62,6 +63,7 @@ export function normalizeSettings(raw = {}) {
   s.skylightLists = Array.isArray(s.skylightLists)
     ? [...new Set(s.skylightLists.map((l) => String(l).trim()).filter(Boolean))].slice(0, 20)
     : [];
+  s.skylightAutoPull = s.skylightAutoPull !== false;
   const soon = Math.round(Number(s.dueSoonDays));
   s.dueSoonDays = Number.isFinite(soon) ? Math.min(30, Math.max(0, soon)) : DEFAULT_SETTINGS.dueSoonDays;
   if (!['due-only', 'until-due'].includes(s.calendarMode)) s.calendarMode = DEFAULT_SETTINGS.calendarMode;

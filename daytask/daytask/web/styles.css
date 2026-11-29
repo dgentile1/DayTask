@@ -241,6 +241,13 @@ ul.tasks { list-style: none; margin: 0; padding: 0; }
 @media (prefers-reduced-motion: reduce) { .band, #toast { transition: none; } }
 
 /* Daily due-date reminder */
+.sky-error {
+  margin: 12px 14px 0; padding: 10px 12px; display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface)); border: 2px solid var(--danger); border-radius: var(--radius);
+  color: var(--ink); overflow-wrap: anywhere;
+}
+.sky-error strong { color: var(--danger); }
+.sky-error .link { font-size: 1.3em; line-height: 1; color: var(--danger); flex: none; }
 .due-banner {
   margin: 12px 14px 0; padding: 10px 12px; background: var(--soon-bg);
   border: 1px solid var(--soon); border-radius: var(--radius);

@@ -210,3 +210,24 @@ test('parseLoginForm and pageMessage', () => {
   assert.equal(pageMessage('<script>x()</script><p class="alert alert-danger">Bad &amp; wrong</p><p>other</p>'), 'Bad & wrong');
   assert.equal(pageMessage('<h1>Hello</h1>  <p>there</p>'), 'Hello there');
 });
+
+test('stable task ids: same user + Skylight item -> same UUID on every device; passed to addTask', async () => {
+  const { skylightTaskId } = await import('../web/js/integrations/skylight/importer.js');
+  const a = skylightTaskId('u1', 'skylight:chore:a:2026-11-28');
+  assert.match(a, /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(a, skylightTaskId('u1', 'skylight:chore:a:2026-11-28'));
+  assert.notEqual(a, skylightTaskId('u2', 'skylight:chore:a:2026-11-28'));
+  assert.notEqual(a, skylightTaskId('u1', 'skylight:chore:a:2026-12-05'));
+  const ids = [];
+  await runSkylightImport([{ ref: 'skylight:chore:a:2026-11-28', kind: 'chore', title: 'Trash' }], {
+    userId: 'u1', existingFingerprints: async () => new Set(),
+    addTask: async (t) => { ids.push(t.id); return t; }, logImport: async () => {},
+  });
+  assert.deepEqual(ids, [a]);
+});
+
+test('settings: pulling from Skylight when the app opens is on unless turned off', () => {
+  assert.equal(normalizeSettings({}).skylightAutoPull, true);
+  assert.equal(normalizeSettings({ skylightAutoPull: false }).skylightAutoPull, false);
+  assert.equal(normalizeSettings({ skylightAutoPull: 'yes' }).skylightAutoPull, true);
+});

@@ -148,7 +148,7 @@ def row(title):
 
 SKYLIGHT_FAKE = """
 window.__skylightCalls = [];
-window.__functions = { skylight: async (body) => {
+window.__skylightOk = async (body) => {
   window.__skylightCalls.push(body);
   return { data: {
     items: [
@@ -157,49 +157,82 @@ window.__functions = { skylight: async (body) => {
     ],
     people: ['Derrick'], lists: ['To Do'], warnings: [],
   }, error: null };
-} };
+};
+window.__skylightFail = (status, body) => async (b) => {
+  window.__skylightCalls.push(b);
+  return { data: null, error: Object.assign(new Error('Edge Function returned a non-2xx status code'),
+    { name: 'FunctionsHttpError', context: { status, text: async () => JSON.stringify(body) } }) };
+};
+window.__functions = { skylight: window.__skylightOk };
 """
+
+def new_page(name, init=''):
+    ctx = browser.new_context(viewport={'width': 400, 'height': 1000}, timezone_id='America/Chicago')
+    ctx.add_init_script(SKYLIGHT_FAKE + init)
+    return open_page(browser, 400, 1000, '2026-11-02T16:00:00Z', name, ctx=ctx)  # Mon 10:00 CST
 
 with sync_playwright() as p:
     browser = p.chromium.launch()
-    ctx = browser.new_context(viewport={'width': 400, 'height': 1000}, timezone_id='America/Chicago')
-    ctx.add_init_script(SKYLIGHT_FAKE)
-    pg = open_page(browser, 400, 1000, '2026-11-02T16:00:00Z', 'skylight', ctx=ctx)  # Mon 10:00 CST
-    # --- Settings > Imports: add a list name
-    pg.click('.tabs [data-view="settings"]'); pg.wait_for_timeout(200)
-    pg.fill('input[name=skylightLists]', ' To Do , ')
-    pg.click('#settings-form button[type=submit]'); pg.wait_for_timeout(600)
-    check(db['user_settings'][0]['settings']['skylightLists'] == ['To Do'], 'Skylight list names saved in settings')
-    # --- Import > Pull from Skylight
-    pg.click('.tabs [data-view="import"]'); pg.wait_for_timeout(200)
-    check(pg.locator('[data-act="skylight-pull"]').count() == 1, 'Import page has a Pull from Skylight button')
-    pg.click('[data-act="skylight-pull"]'); pg.wait_for_timeout(800)
+    # --- opening the app pulls from Skylight on its own (switch on by default)
+    pg = new_page('skylight')
+    pg.wait_for_timeout(800)
     calls = pg.evaluate('window.__skylightCalls')
-    check(calls == [{'people': ['Derrick'], 'lists': ['To Do'], 'today': '2026-11-02'}], f'function called with names, lists and today: {calls}')
+    check(calls == [{'people': ['Derrick'], 'lists': [], 'today': '2026-11-02'}], f'pulled once when the app opened: {calls}')
     trash, plumber = row('Take out trash'), row('Call plumber')
     check(trash['context'] == 'home' and trash['priority'] == 'high' and trash['source'] == 'skylight' and trash['due_date'] == '2026-11-02',
           'chore added to Home, High priority, with its due date')
     check(plumber['context'] == 'home' and plumber['priority'] == 'high' and plumber['note'] == 'From Skylight list: To Do', 'list item added to Home, High')
-    check('Added 2 to Home' in pg.inner_text('#view'), 'result summary shows what was added')
-    pg.screenshot(path=os.path.join(HERE, 'skylight.png'), full_page=True)
-    # --- pressing it again adds nothing
-    pg.click('[data-act="skylight-pull"]'); pg.wait_for_timeout(800)
-    check(len([t for t in db['tasks'] if t['source'] == 'skylight']) == 2, 'second pull adds no duplicates')
-    check('Nothing new from Skylight' in pg.inner_text('#view'), 'second pull says nothing new')
-    # --- errors from the function are shown, not "Couldn't save"
-    pg.evaluate("""window.__functions.skylight = async () => ({ data: null, error: Object.assign(new Error('Edge Function returned a non-2xx status code'),
-      { name: 'FunctionsHttpError', context: { status: 401, text: async () => JSON.stringify({ error: 'Skylight rejected the email or password.' }) } }) })""")
-    pg.click('[data-act="skylight-pull"]'); pg.wait_for_timeout(800)
-    check('Skylight: Skylight rejected the email or password. (HTTP 401)' in pg.inner_text('#view'), 'a Skylight error is shown plainly')
-    # --- Supabase's own errors (no "error" key) are shown too, with a hint
-    pg.evaluate("""window.__functions.skylight = async () => ({ data: null, error: Object.assign(new Error('Edge Function returned a non-2xx status code'),
-      { name: 'FunctionsHttpError', context: { status: 404, text: async () => JSON.stringify({ code: 'NOT_FOUND', message: 'Requested function was not found' }) } }) })""")
-    pg.click('[data-act="skylight-pull"]'); pg.wait_for_timeout(800)
-    check('Requested function was not found (HTTP 404). Is the function deployed with the name skylight?' in pg.inner_text('#view'), 'Supabase error shown with a hint')
-    # --- Skylight label on the task in Today
-    pg.click('.tabs [data-view="today"]'); pg.wait_for_timeout(200)
+    check('added 2 tasks to Home' in pg.inner_text('body'), 'a message says what the automatic pull added')
     check(pg.locator('li.task', has_text='Take out trash').locator('.src', has_text='Skylight').count() == 1, 'task shows a Skylight label')
+    check(pg.locator('.sky-error').count() == 0, 'no red box when the pull works')
+    # --- Settings > Imports: list names and the switch
+    pg.click('.tabs [data-view="settings"]'); pg.wait_for_timeout(200)
+    check(pg.locator('input[name=skylightAutoPull]').is_checked(), '"Pull from Skylight when the app opens" is on by default')
+    pg.fill('input[name=skylightLists]', ' To Do , ')
+    pg.click('#settings-form button[type=submit]'); pg.wait_for_timeout(600)
+    check(db['user_settings'][0]['settings']['skylightLists'] == ['To Do'], 'Skylight list names saved in settings')
+    # --- Import > Pull from Skylight: nothing new now
+    pg.click('.tabs [data-view="import"]'); pg.wait_for_timeout(200)
+    pg.click('[data-act="skylight-pull"]'); pg.wait_for_timeout(800)
+    check(pg.evaluate('window.__skylightCalls')[-1]['lists'] == ['To Do'], 'button sends the list names')
+    check(len([t for t in db['tasks'] if t['source'] == 'skylight']) == 2, 'second pull adds no duplicates')
+    check('Nothing new from Skylight' in pg.inner_text('#view'), 'button says nothing new')
+    # --- a failed pull: red box above the due-soon list on Tasks, closable
+    pg.evaluate("window.__functions.skylight = window.__skylightFail(401, { error: 'Skylight rejected the email or password.' })")
+    pg.click('[data-act="skylight-pull"]'); pg.wait_for_timeout(800)
+    check('Skylight: Skylight rejected the email or password. (HTTP 401)' in pg.inner_text('#view'), 'error shown on the Import page')
+    pg.click('.tabs [data-view="today"]'); pg.wait_for_timeout(200)
+    box = pg.locator('#view > .sky-error')
+    check(box.count() == 1 and 'Skylight rejected the email or password.' in box.inner_text(), 'red box on Tasks with the error')
+    first = pg.evaluate("document.querySelector('#view').firstElementChild.className")
+    check(first.startswith('sky-error'), f'red box is first, above the due-soon list: {first}')
+    check(pg.evaluate("getComputedStyle(document.querySelector('.sky-error')).borderTopColor") == 'rgb(180, 35, 24)', 'red border')
+    pg.screenshot(path=os.path.join(HERE, 'skylight-error.png'))
+    pg.click('[data-act="skylight-error-close"]'); pg.wait_for_timeout(150)
+    check(pg.locator('.sky-error').count() == 0, '× closes the red box')
+    # --- the next working pull clears it too
+    pg.evaluate("window.__functions.skylight = window.__skylightFail(404, { code: 'NOT_FOUND', message: 'Requested function was not found' })")
+    pg.click('.tabs [data-view="import"]'); pg.wait_for_timeout(150)
+    pg.click('[data-act="skylight-pull"]'); pg.wait_for_timeout(600)
+    check('Requested function was not found (HTTP 404). Is the function deployed with the name skylight?' in pg.inner_text('#view'), 'Supabase error shown with a hint')
+    pg.evaluate("window.__functions.skylight = window.__skylightOk")
+    pg.click('[data-act="skylight-pull"]'); pg.wait_for_timeout(600)
+    pg.click('.tabs [data-view="today"]'); pg.wait_for_timeout(150)
+    check(pg.locator('.sky-error').count() == 0, 'a working pull clears the red box')
     no_overflow(pg, 'after Skylight import')
+
+    # --- a failing automatic pull on open shows the red box without being asked
+    bad = new_page('skylight-bad', "window.__functions.skylight = window.__skylightFail(401, { error: 'Skylight rejected the email or password.' });")
+    bad.wait_for_timeout(800)
+    check(bad.locator('#view > .sky-error').count() == 1, 'failed pull on open: red box on Tasks')
+    # --- switch off: opening the app doesn't pull
+    bad.click('.tabs [data-view="settings"]'); bad.wait_for_timeout(200)
+    bad.locator('input[name=skylightAutoPull]').uncheck()
+    bad.click('#settings-form button[type=submit]'); bad.wait_for_timeout(600)
+    check(db['user_settings'][0]['settings']['skylightAutoPull'] is False, 'switch off saved')
+    off = new_page('skylight-off')
+    off.wait_for_timeout(800)
+    check(off.evaluate('window.__skylightCalls') == [], 'switch off: no pull when the app opens')
     browser.close()
 
 print('\n'.join(errors) if errors else 'no page errors')
