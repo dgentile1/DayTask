@@ -85,6 +85,14 @@ export async function existingImportFingerprints(fps) {
   const rows = check(await sb.from('import_log').select('fingerprint').in('fingerprint', fps));
   return new Set(rows.map((r) => r.fingerprint));
 }
+/** Of these import fingerprints, the ones whose task still exists (open or checked off). A deleted task's doesn't count. */
+export async function liveImportFingerprints(fps) {
+  if (!fps.length) return new Set();
+  const rows = check(await sb.from('import_log').select('fingerprint,task_id').in('fingerprint', fps));
+  const ids = [...new Set(rows.map((r) => r.task_id).filter(Boolean))];
+  const live = ids.length ? new Set(check(await sb.from('tasks').select('id').in('id', ids)).map((r) => r.id)) : new Set();
+  return new Set(rows.filter((r) => r.task_id && live.has(r.task_id)).map((r) => r.fingerprint));
+}
 export async function logImport(fingerprint, taskId) {
   check(await sb.from('import_log').upsert({ fingerprint, task_id: taskId }, { onConflict: 'user_id,fingerprint' }));
 }

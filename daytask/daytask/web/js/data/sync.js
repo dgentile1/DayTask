@@ -113,6 +113,24 @@ export function logImport(fingerprint, taskId) {
   if (cache) { cache.importFps = [...new Set([...(cache.importFps || []), fingerprint])]; write(CACHE_KEY, cache); }
   queue({ kind: 'import', fingerprint, taskId });
 }
+/**
+ * Already-imported items whose task still exists (Skylight: a deleted task can be pulled in again).
+ * Imports still waiting in the outbox count. Offline, falls back to this device's import record.
+ */
+export async function liveImportFingerprints(fps) {
+  const pending = new Set(outbox.filter((o) => o.kind === 'import' && fps.includes(o.fingerprint)).map((o) => o.fingerprint));
+  try {
+    const live = await store.liveImportFingerprints(fps);
+    markReachable(true);
+    for (const f of pending) live.add(f);
+    return live;
+  } catch (err) {
+    if (!isRetryable(err)) throw err;
+    markReachable(false);
+    for (const f of (cache?.importFps || []).filter((x) => fps.includes(x))) pending.add(f);
+    return pending;
+  }
+}
 /** Already-imported Granola items: this device's record, plus the server's when reachable. */
 export async function existingImportFingerprints(fps) {
   const local = new Set((cache?.importFps || []).filter((f) => fps.includes(f)));

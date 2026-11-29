@@ -226,6 +226,34 @@ with sync_playwright() as p:
     check(pg.evaluate('window.__skylightCalls')[-1]['lists'] == ['To Do'], 'button sends the list names')
     check(len([t for t in db['tasks'] if t['source'] == 'skylight']) == 2, 'second pull adds no duplicates')
     check('Nothing new from Skylight' in pg.inner_text('#view'), 'button says nothing new')
+    # --- a deleted Skylight task comes back on the next pull; a checked-off one doesn't
+    def sky_rows(title): return [t for t in db['tasks'] if t['title'] == title]
+    def task_li(title): return pg.locator('li.task', has_text=title).first
+    def pull():
+        pg.click('.tabs [data-view="import"]'); pg.wait_for_timeout(150)
+        pg.click('[data-act="skylight-pull"]'); pg.wait_for_timeout(900)
+        pg.click('.tabs [data-view="today"]'); pg.wait_for_timeout(200)
+    pg.click('.tabs [data-view="today"]'); pg.wait_for_timeout(200)
+    task_li('Take out trash').locator('[data-act="expand"]').click(); pg.wait_for_timeout(150)
+    task_li('Take out trash').locator('[data-act="delete"]').click(); pg.wait_for_timeout(600)
+    check(sky_rows('Take out trash') == [], 'Skylight task deleted')
+    pull()
+    back = sky_rows('Take out trash')
+    check(len(back) == 1 and back[0]['source'] == 'skylight' and back[0]['context'] == 'home' and back[0]['priority'] == 'high',
+          'deleted Skylight task is pulled back in')
+    check(task_li('Take out trash').count() == 1, 'and shows in the Skylight block again')
+    task_li('Call plumber').locator('[data-act="done"]').click(); pg.wait_for_timeout(600)
+    pull()
+    plumber_rows = sky_rows('Call plumber')
+    check(len(plumber_rows) == 1 and plumber_rows[0]['completed_at'], 'checked-off Skylight task is not pulled back')
+    # --- delete then Undo, then pull: still just one copy
+    task_li('Take out trash').locator('[data-act="expand"]').click(); pg.wait_for_timeout(150)
+    task_li('Take out trash').locator('[data-act="delete"]').click(); pg.wait_for_timeout(400)
+    pg.click('#toast button'); pg.wait_for_timeout(600)
+    check(len(sky_rows('Take out trash')) == 1, 'Undo restores the deleted task')
+    pull()
+    check(len(sky_rows('Take out trash')) == 1, 'a pull after Undo adds no duplicate')
+    pg.click('.tabs [data-view="import"]'); pg.wait_for_timeout(150)
     # --- a failed pull: red box above the due-soon list on Tasks, closable
     pg.evaluate("window.__functions.skylight = window.__skylightFail(401, { error: 'Skylight rejected the email or password.' })")
     pg.click('[data-act="skylight-pull"]'); pg.wait_for_timeout(800)

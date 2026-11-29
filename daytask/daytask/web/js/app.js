@@ -486,6 +486,8 @@ async function removeTask(id) {
     run: () => guarded(async () => {
       const { id: _old, updatedAt, ...rest } = t;
       const saved = await db.insertTask(rest);
+      // An imported task's record follows the restored copy, so the next pull doesn't add it again.
+      if (t.sourceRef && t.source !== 'manual') db.logImport(t.sourceRef, saved.id);
       state.tasks.push(saved);
       render();
     }),
@@ -2554,7 +2556,12 @@ async function doSkylightPull({ auto = false } = {}) {
   if (res) await guarded(async () => {
     const result = await runSkylightImport(res.items, {
       userId,
-      existingFingerprints: sync.existingImportFingerprints,
+      // Skipped only while its task still exists: a deleted Skylight task comes back on the next pull.
+      existingFingerprints: async (fps) => {
+        const live = await sync.liveImportFingerprints(fps);
+        for (const t of state.tasks) if (t.source === 'skylight' && fps.includes(t.sourceRef)) live.add(t.sourceRef);
+        return live;
+      },
       addTask,
       logImport: sync.logImport,
     });
