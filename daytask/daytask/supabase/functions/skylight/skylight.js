@@ -154,6 +154,45 @@ async function follow(fetchImpl, jar, url, init, redirectUri) {
   throw new SkylightError('Skylight sign-in redirected too many times.');
 }
 
+const decodeHtml = (v) => String(v ?? '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+const attr = (tag, name) => decodeHtml(tag.match(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'))?.slice(1).find((x) => x !== undefined));
+
+/**
+ * The sign-in form on Skylight's page: where it posts, its hidden fields (CSRF token etc.),
+ * and the names of its email and password boxes. Pure, so it's unit-tested. Null if none.
+ */
+export function parseLoginForm(html) {
+  const forms = [...String(html || '').matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/gi)];
+  const f = forms.find((m) => /type\s*=\s*["']?password/i.test(m[2]));
+  if (!f) return null;
+  const inputs = [...f[2].matchAll(/<input\b[^>]*>/gi)].map((m) => m[0]);
+  const fields = {};
+  let emailField = null;
+  let passwordField = null;
+  for (const tag of inputs) {
+    const name = attr(tag, 'name');
+    const type = (attr(tag, 'type') || 'text').toLowerCase();
+    if (!name) continue;
+    if (type === 'password') { passwordField ??= name; continue; }
+    if (type === 'email' || /e-?mail|login|username/i.test(name)) { emailField ??= name; continue; }
+    if (['submit', 'button', 'image', 'reset', 'file'].includes(type)) continue;
+    if ((type === 'checkbox' || type === 'radio') && !/\schecked/i.test(tag)) continue;
+    fields[name] = attr(tag, 'value') ?? '';
+  }
+  if (!passwordField) return null;
+  return { action: attr(f[0], 'action') || '', fields, emailField: emailField || 'email', passwordField };
+}
+
+/** The message a page shows (error/alert/flash text if any, else its visible text), shortened. */
+export function pageMessage(html) {
+  const text = (h) => decodeHtml(h.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+  const src = String(html || '');
+  const flagged = [...src.matchAll(/<(\w+)\b[^>]*(?:class|role|id)\s*=\s*["'][^"']*(?:error|alert|flash|notice|invalid|warning)[^"']*["'][^>]*>([\s\S]*?)<\/\1>/gi)]
+    .map((m) => text(m[2])).filter(Boolean);
+  const out = flagged.length ? flagged.join(' / ') : text(src);
+  return out.slice(0, 200);
+}
+
 async function oauthLogin(email, password, fetchImpl, apiVersion) {
   let lastProblem = '';
   for (const redirectUri of OAUTH_REDIRECTS) {
@@ -172,23 +211,33 @@ async function oauthLogin(email, password, fetchImpl, apiVersion) {
     if (!first.page) { lastProblem = 'Skylight skipped the sign-in page unexpectedly.'; continue; }
     if (first.page.status === 400) { lastProblem = `Skylight refused the sign-in request (HTTP 400${await said(first.page)}).`; continue; }
     const html = await first.page.text();
-    const csrf = html.match(/name="authenticity_token"[^>]*value="([^"]+)"/)?.[1] || html.match(/value="([^"]+)"[^>]*name="authenticity_token"/)?.[1];
-    if (!csrf) { lastProblem = `Couldn't find Skylight's sign-in form (HTTP ${first.page.status}). Its sign-in page may have changed.`; continue; }
-    const action = html.match(/<form[^>]*action="([^"]*\/auth\/session[^"]*)"/)?.[1] || '/auth/session';
+    const form = parseLoginForm(html);
+    if (!form) {
+      lastProblem = `Couldn't find Skylight's sign-in form (HTTP ${first.page.status} at ${new URL(first.url).pathname}: ${pageMessage(html) || 'empty page'}).`;
+      continue;
+    }
 
-    // b. Post email + password; the redirects end at redirectUri?code=...
-    const decode = (s) => s.replace(/&amp;/g, '&');
-    const posted = await follow(fetchImpl, jar, new URL(decode(action), first.url).href, {
+    // b. Post the form with email + password filled in; the redirects end at redirectUri?code=...
+    const fields = new URLSearchParams(form.fields);
+    fields.set(form.emailField, email);
+    fields.set(form.passwordField, password);
+    const posted = await follow(fetchImpl, jar, new URL(form.action || first.url, first.url).href, {
       method: 'POST',
       headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded', Origin: SKYLIGHT_BASE, Referer: first.url },
-      body: new URLSearchParams({ authenticity_token: decode(csrf), email, password }).toString(),
+      body: fields.toString(),
     }, redirectUri);
     if (!posted.code) {
-      const body = posted.page ? await posted.page.text() : '';
-      if (/password|incorrect|invalid/i.test(body) || posted.page?.status === 422 || posted.page?.status === 401) {
-        throw new SkylightError('Skylight rejected the email or password.', 401);
+      const page = posted.page ? await posted.page.text() : '';
+      const msg = pageMessage(page);
+      const where = posted.url ? new URL(posted.url).pathname : '?';
+      const detail = `HTTP ${posted.page?.status ?? '?'} at ${where}${msg ? `: ${msg}` : ''}`;
+      if (/incorrect|invalid (email|password|login|credentials)|wrong password|doesn.t match/i.test(msg)) {
+        throw new SkylightError(`Skylight rejected the email or password (${detail}).`, 401);
       }
-      lastProblem = `Skylight sign-in didn't return a code (HTTP ${posted.page?.status ?? '?'}).`;
+      if (/captcha|robot|verify (you|that)|turnstile/i.test(page)) {
+        throw new SkylightError(`Skylight wants a "not a robot" check, so automatic sign-in can't work (${detail}). Use the SKYLIGHT_TOKEN fallback in README "Skylight".`, 401);
+      }
+      lastProblem = `Skylight didn't finish the sign-in (${detail}; form fields sent: ${[...fields.keys()].join(', ')}).`;
       continue;
     }
     if (posted.state && posted.state !== state) throw new SkylightError('Skylight sign-in returned a mismatched state; try again.');

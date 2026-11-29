@@ -3,7 +3,7 @@
 // be checked against the real service while building (see README "Skylight").
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchSkylightItems, pickChores, pickListItems } from '../supabase/functions/skylight/skylight.js';
+import { fetchSkylightItems, pickChores, pickListItems, parseLoginForm, pageMessage } from '../supabase/functions/skylight/skylight.js';
 import { runSkylightImport, skylightNote } from '../web/js/integrations/skylight/importer.js';
 import { normalizeSettings } from '../web/js/core/schedule.js';
 
@@ -19,7 +19,7 @@ const html = (body, status = 200, cookies = []) => ({ ok: status < 300, status, 
 const redirect = (location, cookies = []) => ({ ok: false, status: 302, headers: hdrs({ location }, cookies), text: async () => '' });
 
 /** Fake Skylight: OAuth sign-in (authorize -> login page -> form post -> redirect with code -> token) and the data API. */
-function fakeSkylight({ password = 'pw', chores = [], lists = {}, cats = null, rejectHttpsRedirect = false } = {}) {
+function fakeSkylight({ password = 'pw', chores = [], lists = {}, cats = null, rejectHttpsRedirect = false, signInPage = null } = {}) {
   const calls = [];
   let pending = null; // the authorize request waiting for a sign-in
   const fetchImpl = async (url, init = {}) => {
@@ -33,12 +33,22 @@ function fakeSkylight({ password = 'pw', chores = [], lists = {}, cats = null, r
       return redirect('/auth/session/new', ['_skylight_session=abc; path=/; HttpOnly']);
     }
     if (u.pathname === '/auth/session/new') {
-      return html('<form action="/auth/session" method="post"><input type="hidden" name="authenticity_token" value="csrf&amp;1"><input name="email"><input name="password" type="password"></form>');
+      return html(`<html><body><form class="search" action="/search"><input name="q"></form>
+        <form action="/auth/session" method="post" class="login">
+          <input type="hidden" name="authenticity_token" value="csrf&amp;1">
+          <input type='hidden' name='client_hint' value='mobile'>
+          <input type="email" name="user[email]" id="email">
+          <input type="password" name="user[password]">
+          <input type="checkbox" name="remember" value="1">
+          <input type="submit" name="commit" value="Sign in">
+        </form></body></html>`);
     }
     if (u.pathname === '/auth/session' && init.method === 'POST') {
       const f = new URLSearchParams(init.body);
       if (h.Cookie !== '_skylight_session=abc' || f.get('authenticity_token') !== 'csrf&1') return html('bad csrf', 422);
-      if (f.get('password') !== password) return html('<p>Invalid email or password</p>', 422);
+      if (f.get('client_hint') !== 'mobile' || f.has('remember') || f.has('commit')) return html('bad form', 400);
+      if (signInPage) return html(signInPage, 200);
+      if (f.get('user[password]') !== password) return html('<div class="flash-error">Invalid email or password.</div><form><input type="password" name="p"></form>', 422);
       return redirect(`${pending.redirectUri}?code=CODE1&state=${pending.state}`);
     }
     if (u.pathname === '/oauth/token') {
@@ -113,7 +123,7 @@ test('fetchSkylightItems: logs in, finds Derrick by name (any case), reads chore
 test('fetchSkylightItems: clear errors for a wrong password, missing secrets and an unknown profile', async () => {
   const { fetchImpl } = fakeSkylight();
   await assert.rejects(fetchSkylightItems({ email: 'e', password: 'bad', people: ['Derrick'], today: TODAY }, fetchImpl),
-    (e) => e.status === 401 && e.message === 'Skylight rejected the email or password.');
+    (e) => e.status === 401 && e.message === 'Skylight rejected the email or password (HTTP 422 at /auth/session: Invalid email or password.).');
   await assert.rejects(fetchSkylightItems({ email: '', password: '', people: ['Derrick'], today: TODAY }, fetchImpl),
     /email and password are not set/);
   const r = await fetchSkylightItems({ email: 'e', password: 'pw', people: ['Pat'], today: TODAY }, fetchImpl);
@@ -181,4 +191,22 @@ test('sign-in: falls back to the app redirect when the https one is refused; a p
   assert.ok(!tk.calls.some((c) => c.path.startsWith('/oauth') || c.path.startsWith('/auth')));
   assert.equal(tk.calls[0].version, '2027-01-01');
   await assert.rejects(fetchSkylightItems({ token: 'OLD', people: ['Derrick'], today: TODAY }, tk.fetchImpl), /rejected SKYLIGHT_TOKEN/);
+});
+
+test('sign-in: unclear failures are reported with what Skylight showed, not as a wrong password', async () => {
+  const again = fakeSkylight({ signInPage: '<h1>Sign in</h1><form><input type="password" name="p"></form>' });
+  await assert.rejects(fetchSkylightItems({ email: 'e', password: 'pw', people: ['Derrick'], today: TODAY }, again.fetchImpl),
+    (e) => /didn't finish the sign-in \(HTTP 200 at \/auth\/session: Sign in; form fields sent: authenticity_token, client_hint, user\[email\], user\[password\]\)/.test(e.message)
+      && !/rejected/.test(e.message));
+  const bot = fakeSkylight({ signInPage: '<div class="g-recaptcha"></div><p>Please verify you are human</p>' });
+  await assert.rejects(fetchSkylightItems({ email: 'e', password: 'pw', people: ['Derrick'], today: TODAY }, bot.fetchImpl),
+    /"not a robot" check.*SKYLIGHT_TOKEN/);
+});
+
+test('parseLoginForm and pageMessage', () => {
+  assert.equal(parseLoginForm('<form><input name="q"></form>'), null);
+  const f = parseLoginForm('<form action="/x?a=1&amp;b=2"><input type=hidden name=t value=abc><input name="login"><input type="password" name="pw"></form>');
+  assert.deepEqual(f, { action: '/x?a=1&b=2', fields: { t: 'abc' }, emailField: 'login', passwordField: 'pw' });
+  assert.equal(pageMessage('<script>x()</script><p class="alert alert-danger">Bad &amp; wrong</p><p>other</p>'), 'Bad & wrong');
+  assert.equal(pageMessage('<h1>Hello</h1>  <p>there</p>'), 'Hello there');
 });
