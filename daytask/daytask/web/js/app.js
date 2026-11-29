@@ -1524,8 +1524,8 @@ function settingsHtml() {
     <h2>End of the work day</h2>
     <label>Show the Extend day button this many minutes before work ends
       <input type="number" name="extendPromptMinutes" min="1" max="120" step="1" value="${esc(s.extendPromptMinutes)}" required></label>
-    <label>Keep the button up this many minutes before it goes away on its own
-      <input type="number" name="extendVisibleMinutes" min="1" max="240" step="1" value="${esc(s.extendVisibleMinutes)}" required></label>
+    <label>Keep the button up this many minutes after work ends (0 = it goes away when work ends)
+      <input type="number" name="extendAfterMinutes" min="0" max="240" step="1" value="${esc(s.extendAfterMinutes)}" required></label>
     <label>Default time Extend day adds (minutes)
       <input type="number" name="extendDefaultMinutes" min="5" max="480" step="5" value="${esc(s.extendDefaultMinutes)}" required></label>
     <fieldset class="radio-set">
@@ -1536,7 +1536,7 @@ function settingsHtml() {
     <p class="hint" style="margin:0">${esc((() => {
       const end = s.workEnd.split(':').map(Number); const e = end[0] * 60 + end[1];
       const at = (m) => formatClock(`${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
-      const shown = e - s.extendPromptMinutes, gone = shown + s.extendVisibleMinutes;
+      const shown = e - s.extendPromptMinutes, gone = e + s.extendAfterMinutes;
       if (s.homeOnTopAt === 'workEnd' && gone > e) return `With these settings the button appears at ${at(shown)}, Home goes on top at ${at(e)}, and the button stays up until ${at(gone)}. Pressing it before then puts Work back on top.`;
       return `With these settings the button appears at ${at(shown)} and Home goes on top at ${at(gone)} unless you extend.`;
     })())}</p>
@@ -2315,7 +2315,7 @@ function readSettingsForm(form) {
       workStart: f.workStart.value,
       workEnd: f.workEnd.value,
       extendPromptMinutes: Number(f.extendPromptMinutes.value),
-      extendVisibleMinutes: Number(f.extendVisibleMinutes.value),
+      extendAfterMinutes: Number(f.extendAfterMinutes.value),
       extendDefaultMinutes: Number(f.extendDefaultMinutes.value),
       workDays: [...form.querySelectorAll('input[name=workDays]:checked')].map((x) => Number(x.value)),
       timezone: f.timezone.value.trim() || null,

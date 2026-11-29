@@ -298,7 +298,7 @@ test('extend the work day: button timing, auto switch, extensions', async () => 
   assert.deepEqual([scheduleState(cst('16:59'), base).mode, scheduleState(cst('17:00'), base).mode], ['work', 'home']);
   assert.equal(scheduleState(cst('17:00'), base).showExtend, false);
   // Visible longer than the lead time: Work stays on top past 17:00 while the button is up.
-  const longer = { ...base, extendVisibleMinutes: 25 };
+  const longer = { ...base, extendAfterMinutes: 10 }; // button up until 10 minutes after work ends
   assert.deepEqual([scheduleState(cst('17:05'), longer).mode, scheduleState(cst('17:05'), longer).showExtend], ['work', true]);
   assert.equal(scheduleState(cst('17:10'), longer).mode, 'home');
   assert.equal(scheduleState(cst('17:10'), longer).workDayOver, true); // carry-over follows the actual switch
@@ -423,4 +423,35 @@ test('collapsedAfterFlip: Work on top opens Work; Home on top folds Work and ope
   // No flip, or nothing known yet: unchanged.
   assert.deepEqual(sorted(collapsedAfterFlip(['work'], 'home', 'home')), ['work']);
   assert.deepEqual(sorted(collapsedAfterFlip(['home'], null, 'home')), ['home']);
+});
+
+test('Extend day button: kept up a set number of minutes after work ends', async () => {
+  const cst = (hhmm) => new Date(`2026-11-04T${hhmm}:00-06:00`); // a Wednesday
+  const after = normalizeSettings({ timezone: 'America/Chicago', workStart: '08:00', workEnd: '17:00', extendPromptMinutes: 15, extendAfterMinutes: 20 });
+  // Appears 15 minutes before work ends, stays up 20 minutes after; Home goes on top when it goes.
+  assert.equal(scheduleState(cst('16:44'), after).showExtend, false);
+  assert.equal(scheduleState(cst('16:45'), after).showExtend, true);
+  assert.deepEqual([scheduleState(cst('17:19'), after).mode, scheduleState(cst('17:19'), after).showExtend], ['work', true]);
+  assert.deepEqual([scheduleState(cst('17:20'), after).mode, scheduleState(cst('17:20'), after).showExtend], ['home', false]);
+  // Changing when it appears no longer moves when it goes away.
+  const early = { ...after, extendPromptMinutes: 60 };
+  assert.equal(scheduleState(cst('16:00'), early).showExtend, true);
+  assert.equal(scheduleState(cst('17:19'), early).mode, 'work');
+  assert.equal(scheduleState(cst('17:20'), early).mode, 'home');
+  // 0: gone right at the end of work. Default is 0.
+  const zero = { ...after, extendAfterMinutes: 0 };
+  assert.deepEqual([scheduleState(cst('16:59'), zero).mode, scheduleState(cst('17:00'), zero).mode], ['work', 'home']);
+  assert.equal(normalizeSettings({}).extendAfterMinutes, 0);
+  // Clamped to 0..240.
+  assert.deepEqual([normalizeSettings({ extendAfterMinutes: -5 }).extendAfterMinutes, normalizeSettings({ extendAfterMinutes: 999 }).extendAfterMinutes], [0, 240]);
+});
+
+test('Extend day button: the old "minutes from when it appears" setting is converted', () => {
+  // Appears 15 before, up 25 -> 10 minutes after work ends (same switch time as before).
+  assert.equal(normalizeSettings({ extendPromptMinutes: 15, extendVisibleMinutes: 25 }).extendAfterMinutes, 10);
+  assert.equal(normalizeSettings({ extendPromptMinutes: 15, extendVisibleMinutes: 15 }).extendAfterMinutes, 0);
+  assert.equal(normalizeSettings({ extendPromptMinutes: 30, extendVisibleMinutes: 10 }).extendAfterMinutes, 0); // used to switch before work ended
+  assert.equal(normalizeSettings({ extendVisibleMinutes: 45 }).extendAfterMinutes, 30); // default lead time 15
+  assert.equal(normalizeSettings({ extendPromptMinutes: 15, extendVisibleMinutes: 25, extendAfterMinutes: 5 }).extendAfterMinutes, 5); // new value wins
+  assert.equal('extendVisibleMinutes' in normalizeSettings({ extendVisibleMinutes: 25 }), false);
 });

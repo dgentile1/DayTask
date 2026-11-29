@@ -87,7 +87,7 @@ test('a running timer stops at the end of the work day it was started in', async
   assert.equal(autoStopAt({ startedAt: cst('2026-11-03', '10:00').toISOString() }, ext, TZ).toISOString(), cst('2026-11-03', '18:30').toISOString()); // extended day
   const ended = { ...S, workExtension: { date: '2026-11-03', endTime: '16:20', ended: true } };
   assert.equal(autoStopAt({ startedAt: cst('2026-11-03', '10:00').toISOString() }, ended, TZ).toISOString(), cst('2026-11-03', '16:20').toISOString()); // switched to Home early
-  const longer = { ...S, extendVisibleMinutes: 25 };
+  const longer = { ...S, extendAfterMinutes: 10 };
   assert.equal(autoStopAt({ startedAt: cst('2026-11-03', '10:00').toISOString() }, longer, TZ).toISOString(), cst('2026-11-03', '17:10').toISOString()); // longer button window
   // Splitting the same timer on two devices makes the same ids (no duplicates).
   assert.equal(uuidFrom('abc:2026-11-03'), uuidFrom('abc:2026-11-03'));

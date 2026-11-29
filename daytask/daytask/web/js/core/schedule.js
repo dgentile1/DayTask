@@ -20,7 +20,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   dueBannerStart: 'open',    // due-soon banner when the app opens: 'open' | 'hidden' (until Show)
   statusList: [...COMMON_STATUSES], // the statuses offered first in every Status box; empty = only ones in use
   extendPromptMinutes: 15,   // "Extend day" button appears this long before work ends
-  extendVisibleMinutes: 15,  // ...and stays this long before lists switch to Home on their own
+  extendAfterMinutes: 0,     // ...and stays up this long after work ends; when it goes, lists switch to Home
   extendDefaultMinutes: 30,  // default time the button adds
   homeOnTopAt: 'button',     // 'button': Home goes on top when the Extend day button goes away
                              // 'workEnd': Home goes on top when work hours end; the button stays up
@@ -74,7 +74,14 @@ export function normalizeSettings(raw = {}) {
   s.statusList = normalizeStatusList(Array.isArray(s.statusList) ? s.statusList : DEFAULT_SETTINGS.statusList);
   const mins = (v, lo, hi, d) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
   s.extendPromptMinutes = mins(s.extendPromptMinutes, 1, 120, DEFAULT_SETTINGS.extendPromptMinutes);
-  s.extendVisibleMinutes = mins(s.extendVisibleMinutes, 1, 240, DEFAULT_SETTINGS.extendVisibleMinutes);
+  // Until v1.11 this was extendVisibleMinutes, counted from when the button appeared: convert it
+  // so the switch time stays where it was (appears 15 before, up 15 -> 0 minutes after work ends).
+  const r = raw || {};
+  if (r.extendAfterMinutes == null && r.extendVisibleMinutes != null) {
+    s.extendAfterMinutes = Number(r.extendVisibleMinutes) - s.extendPromptMinutes;
+  }
+  s.extendAfterMinutes = mins(s.extendAfterMinutes, 0, 240, DEFAULT_SETTINGS.extendAfterMinutes);
+  delete s.extendVisibleMinutes;
   s.extendDefaultMinutes = mins(s.extendDefaultMinutes, 5, 480, DEFAULT_SETTINGS.extendDefaultMinutes);
   const x = s.workExtension;
   s.workExtension = x && /^\d{4}-\d{2}-\d{2}$/.test(x.date) && HHMM.test(x.endTime)
@@ -282,8 +289,8 @@ const toHHMM = (min) => { const m = Math.max(0, Math.min(23 * 60 + 59, Math.roun
  *  workDate   the date unfinished work tasks belong to: today until work ends, then the next work day
  *  workEnd    today's end of work: the setting, or the extended time if the day was extended
  *  switchAt   when the lists actually switch to Home today: the "Extend day" button appears
- *             extendPromptMinutes before workEnd and stays extendVisibleMinutes; when it goes, Home
- *             goes on top. With the two equal that's exactly workEnd. Ending a day early switches at once.
+ *             extendPromptMinutes before workEnd and stays up until extendAfterMinutes after it; when
+ *             it goes, Home goes on top. With 0 that's exactly workEnd. Ending a day early switches at once.
  *  homeEarly  homeOnTopAt 'workEnd' and work hours have ended but the button is still up: Home is
  *             already on top (mode 'home') while the work day itself stays open until switchAt
  *  showExtend whether the "Extend day" button is up right now
@@ -299,7 +306,7 @@ export function scheduleState(instant, settings) {
   const ext = s.workExtension && s.workExtension.date === now.date ? s.workExtension : null;
   const workEnd = ext ? ext.endTime : s.workEnd;
   const promptAt = toMin(workEnd) - s.extendPromptMinutes;
-  const switchMin = ext?.ended ? toMin(workEnd) : promptAt + s.extendVisibleMinutes;
+  const switchMin = ext?.ended ? toMin(workEnd) : toMin(workEnd) + s.extendAfterMinutes;
   const switchAt = switchMin >= 24 * 60 ? '24:00' : toHHMM(switchMin);
   const t = toMin(now.time);
   const isWorkTime = isWorkday && now.time >= s.workStart && now.time < switchAt;
@@ -590,7 +597,7 @@ export function switchMinutesFor(day, settings) {
   const s = normalizeSettings(settings);
   const ext = s.workExtension && s.workExtension.date === day ? s.workExtension : null;
   const workEnd = ext ? ext.endTime : s.workEnd;
-  const switchMin = ext?.ended ? toMin(workEnd) : toMin(workEnd) - s.extendPromptMinutes + s.extendVisibleMinutes;
+  const switchMin = ext?.ended ? toMin(workEnd) : toMin(workEnd) + s.extendAfterMinutes;
   return Math.min(switchMin, 24 * 60);
 }
 

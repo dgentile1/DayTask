@@ -804,14 +804,14 @@ with sync_playwright() as p:
     tick(th, '2026-11-05T23:00:00Z')
     check('home' in th.get_attribute('#band', 'class') and th.locator('[data-act="extend-day"]').count() == 0,
           'not pressed: lists switch to Home and the button disappears')
-    # Settings: keep the button up longer than its lead time.
+    # Settings: keep the button up 10 minutes after work ends.
     th.click('.tabs [data-view="settings"]')
-    th.fill('input[name=extendVisibleMinutes]', '25'); th.fill('input[name=extendDefaultMinutes]', '45')
+    th.fill('input[name=extendAfterMinutes]', '10'); th.fill('input[name=extendDefaultMinutes]', '45')
     th.click('#settings-form button[type=submit]'); th.wait_for_timeout(500)
     check(th.locator('#workback-dialog[open]').count() == 1, 'a longer button window at 5:00 also counts as pushing the end out: asks')
     th.click('#workback-dialog [value="work"]'); th.wait_for_timeout(300)
     saved = db['user_settings'][0]['settings']
-    check((saved['extendPromptMinutes'], saved['extendVisibleMinutes'], saved['extendDefaultMinutes']) == (15, 25, 45), 'end-of-day settings saved')
+    check((saved['extendPromptMinutes'], saved['extendAfterMinutes'], saved['extendDefaultMinutes']) == (15, 10, 45), 'end-of-day settings saved')
     check('appears at 4:45 PM and Home goes on top at 5:10 PM' in th.inner_text('#settings-form'), 'Settings explains the timing')
     th.click('.tabs [data-view="today"]'); tick(th, '2026-11-05T23:05:00Z')  # 17:05
     check('work' in th.get_attribute('#band', 'class') and 'Work hours ended 5:00 PM. Home at 5:10 PM' in band_text(th)
@@ -1339,7 +1339,7 @@ with sync_playwright() as p:
     no_overflow(tm, 'several timers')
 
     # Stops by itself at the end of work hours (work hours reset to 8:00-5:00, button 15/15, as earlier tests changed them).
-    db['user_settings'][0]['settings'].update(workEnd='17:00', extendPromptMinutes=15, extendVisibleMinutes=15, workExtension=None)
+    db['user_settings'][0]['settings'].update(workEnd='17:00', extendPromptMinutes=15, extendAfterMinutes=0, workExtension=None)
     state['version'] += 1
     tm.evaluate("document.dispatchEvent(new Event('visibilitychange'))"); tm.wait_for_timeout(1000)
     tm.clock.set_fixed_time('2026-11-03T22:50:00Z')  # 16:50
