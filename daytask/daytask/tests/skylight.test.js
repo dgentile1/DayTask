@@ -13,7 +13,7 @@ const chore = (id, summary, start, cat, extra = {}) => ({
   relationships: { category: { data: { id: cat, type: 'category' } } },
 });
 
-const json = (body, status = 200) => ({ ok: status < 300, status, json: async () => body });
+const json = (body, status = 200) => ({ ok: status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
 
 function fakeSkylight({ password = 'pw', chores = [], lists = {}, cats = null } = {}) {
   const calls = [];
@@ -87,7 +87,7 @@ test('fetchSkylightItems: logs in, finds Derrick by name (any case), reads chore
 test('fetchSkylightItems: clear errors for a wrong password, missing secrets and an unknown profile', async () => {
   const { fetchImpl } = fakeSkylight();
   await assert.rejects(fetchSkylightItems({ email: 'e', password: 'bad', people: ['Derrick'], today: TODAY }, fetchImpl),
-    (e) => e.status === 401 && /rejected the email or password/.test(e.message));
+    (e) => e.status === 401 && /rejected the email or password \(Skylight HTTP 401: {"errors":\[\]}\)/.test(e.message));
   await assert.rejects(fetchSkylightItems({ email: '', password: '', people: ['Derrick'], today: TODAY }, fetchImpl),
     /email and password are not set/);
   const r = await fetchSkylightItems({ email: 'e', password: 'pw', people: ['Pat'], today: TODAY }, fetchImpl);

@@ -110,10 +110,19 @@ export async function fetchSkylightItems(opts, fetchImpl) {
   const login = await fetchImpl(`${SKYLIGHT_BASE}/api/sessions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ email, password }),
+    // The extra fields match what the Skylight phone app sends when signing in.
+    body: JSON.stringify({
+      email: String(email).trim(), password,
+      name: '', phone: '', resettingPassword: 'false', textMeTheApp: 'true', agreedToMarketing: 'true',
+    }),
   });
-  if (login.status === 401 || login.status === 422) throw new SkylightError('Skylight rejected the email or password.', 401);
-  if (!login.ok) throw new SkylightError(`Skylight login failed (HTTP ${login.status}).`);
+  if (!login.ok) {
+    // Pass on what Skylight said, so a wrong password can be told apart from a changed API.
+    let said = '';
+    try { said = (await login.text()).replace(/\s+/g, ' ').slice(0, 200); } catch { /* no body */ }
+    const why = login.status === 401 || login.status === 422 ? 'Skylight rejected the email or password' : 'Skylight login failed';
+    throw new SkylightError(`${why} (Skylight HTTP ${login.status}${said ? `: ${said}` : ''}).`, login.status === 401 || login.status === 422 ? 401 : 502);
+  }
   const session = await login.json();
   const userId = session?.data?.id;
   const token = session?.data?.attributes?.token;
