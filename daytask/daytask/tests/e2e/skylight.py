@@ -188,9 +188,14 @@ with sync_playwright() as p:
     check('Nothing new from Skylight' in pg.inner_text('#view'), 'second pull says nothing new')
     # --- errors from the function are shown, not "Couldn't save"
     pg.evaluate("""window.__functions.skylight = async () => ({ data: null, error: Object.assign(new Error('Edge Function returned a non-2xx status code'),
-      { name: 'FunctionsHttpError', context: { json: async () => ({ error: 'Skylight rejected the email or password.' }) } }) })""")
+      { name: 'FunctionsHttpError', context: { status: 401, text: async () => JSON.stringify({ error: 'Skylight rejected the email or password.' }) } }) })""")
     pg.click('[data-act="skylight-pull"]'); pg.wait_for_timeout(800)
-    check('Skylight: Skylight rejected the email or password.' in pg.inner_text('#view'), 'a Skylight error is shown plainly')
+    check('Skylight: Skylight rejected the email or password. (HTTP 401)' in pg.inner_text('#view'), 'a Skylight error is shown plainly')
+    # --- Supabase's own errors (no "error" key) are shown too, with a hint
+    pg.evaluate("""window.__functions.skylight = async () => ({ data: null, error: Object.assign(new Error('Edge Function returned a non-2xx status code'),
+      { name: 'FunctionsHttpError', context: { status: 404, text: async () => JSON.stringify({ code: 'NOT_FOUND', message: 'Requested function was not found' }) } }) })""")
+    pg.click('[data-act="skylight-pull"]'); pg.wait_for_timeout(800)
+    check('Requested function was not found (HTTP 404). Is the function deployed with the name skylight?' in pg.inner_text('#view'), 'Supabase error shown with a hint')
     # --- Skylight label on the task in Today
     pg.click('.tabs [data-view="today"]'); pg.wait_for_timeout(200)
     check(pg.locator('li.task', has_text='Take out trash').locator('.src', has_text='Skylight').count() == 1, 'task shows a Skylight label')

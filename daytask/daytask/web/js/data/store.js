@@ -98,8 +98,20 @@ export async function pullSkylight(body) {
   const { data, error } = await sb.functions.invoke('skylight', { body });
   if (error) {
     // The function's own message (wrong password, profile not found...) is in the response body.
+    // Supabase's own errors (function not found, JWT rejected, failed to start) use message/msg instead.
     let message = error.message || 'Skylight import failed';
-    try { const j = await error.context?.json(); if (j?.error) message = j.error; } catch { /* not JSON */ }
+    const res = error.context;
+    if (res && typeof res.text === 'function') {
+      try {
+        const text = await res.text();
+        let j = null;
+        try { j = JSON.parse(text); } catch { /* not JSON */ }
+        const detail = j?.error || j?.message || j?.msg || text.slice(0, 200);
+        message = `${detail || message}${res.status ? ` (HTTP ${res.status})` : ''}`;
+        if (res.status === 404) message += '. Is the function deployed with the name skylight?';
+        if (res.status === 401 && !j?.error) message += '. Try turning off "Verify JWT" on the skylight function (it checks your sign-in itself).';
+      } catch { /* body unreadable */ }
+    }
     if (error.name === 'FunctionsFetchError' || error.name === 'FunctionsRelayError') {
       message = `Couldn't reach the Skylight function. Is it deployed, and are you online? (${message})`;
     }
