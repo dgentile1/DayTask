@@ -13,18 +13,44 @@ const chore = (id, summary, start, cat, extra = {}) => ({
   relationships: { category: { data: { id: cat, type: 'category' } } },
 });
 
-const json = (body, status = 200) => ({ ok: status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
+const hdrs = (h = {}, cookies = []) => ({ get: (k) => h[k.toLowerCase()] ?? null, getSetCookie: () => cookies });
+const json = (body, status = 200) => ({ ok: status < 300, status, headers: hdrs(), json: async () => body, text: async () => JSON.stringify(body) });
+const html = (body, status = 200, cookies = []) => ({ ok: status < 300, status, headers: hdrs({}, cookies), text: async () => body });
+const redirect = (location, cookies = []) => ({ ok: false, status: 302, headers: hdrs({ location }, cookies), text: async () => '' });
 
-function fakeSkylight({ password = 'pw', chores = [], lists = {}, cats = null } = {}) {
+/** Fake Skylight: OAuth sign-in (authorize -> login page -> form post -> redirect with code -> token) and the data API. */
+function fakeSkylight({ password = 'pw', chores = [], lists = {}, cats = null, rejectHttpsRedirect = false } = {}) {
   const calls = [];
+  let pending = null; // the authorize request waiting for a sign-in
   const fetchImpl = async (url, init = {}) => {
     const u = new URL(url);
-    calls.push({ path: u.pathname, search: u.search, auth: init.headers?.Authorization });
-    if (u.pathname === '/api/sessions') {
-      const b = JSON.parse(init.body);
-      return b.password === password ? json({ data: { id: '42', attributes: { token: 'tok' } } }) : json({ errors: [] }, 401);
+    const h = init.headers || {};
+    calls.push({ path: u.pathname, search: u.search, auth: h.Authorization, version: h['Skylight-Api-Version'], cookie: h.Cookie, method: init.method || 'GET' });
+    if (u.pathname === '/oauth/authorize') {
+      const redirectUri = u.searchParams.get('redirect_uri');
+      if (rejectHttpsRedirect && redirectUri.startsWith('https:')) return html('invalid redirect_uri', 400);
+      pending = { redirectUri, state: u.searchParams.get('state'), challenge: u.searchParams.get('code_challenge') };
+      return redirect('/auth/session/new', ['_skylight_session=abc; path=/; HttpOnly']);
     }
-    if (init.headers?.Authorization !== `Basic ${btoa('42:tok')}`) return json({}, 401);
+    if (u.pathname === '/auth/session/new') {
+      return html('<form action="/auth/session" method="post"><input type="hidden" name="authenticity_token" value="csrf&amp;1"><input name="email"><input name="password" type="password"></form>');
+    }
+    if (u.pathname === '/auth/session' && init.method === 'POST') {
+      const f = new URLSearchParams(init.body);
+      if (h.Cookie !== '_skylight_session=abc' || f.get('authenticity_token') !== 'csrf&1') return html('bad csrf', 422);
+      if (f.get('password') !== password) return html('<p>Invalid email or password</p>', 422);
+      return redirect(`${pending.redirectUri}?code=CODE1&state=${pending.state}`);
+    }
+    if (u.pathname === '/oauth/token') {
+      const f = new URLSearchParams(init.body);
+      const challenge = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(f.get('code_verifier'))))))
+        .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      const ok = f.get('code') === 'CODE1' && f.get('grant_type') === 'authorization_code' && f.get('client_id') === 'skylight-mobile'
+        && f.get('redirect_uri') === pending.redirectUri && challenge === pending.challenge;
+      return ok ? json({ access_token: 'AT', token_type: 'Bearer', expires_in: 86400, refresh_token: 'RT' }) : json({ error: 'invalid_grant' }, 400);
+    }
+    if (h.Authorization !== 'Bearer AT' && h.Authorization !== 'Bearer PASTED') return json({}, 401);
+    if (!h['Skylight-Api-Version']) return json({ errors: ['This version of Skylight is no longer supported.'] }, 401);
     if (u.pathname === '/api/frames') return json({ data: [{ id: '7', attributes: { name: 'Home' } }] });
     if (u.pathname === '/api/frames/7/categories') {
       return json({ data: cats || [{ id: '1', attributes: { label: 'Derrick' } }, { id: '2', attributes: { label: 'Sam' } }] });
@@ -87,7 +113,7 @@ test('fetchSkylightItems: logs in, finds Derrick by name (any case), reads chore
 test('fetchSkylightItems: clear errors for a wrong password, missing secrets and an unknown profile', async () => {
   const { fetchImpl } = fakeSkylight();
   await assert.rejects(fetchSkylightItems({ email: 'e', password: 'bad', people: ['Derrick'], today: TODAY }, fetchImpl),
-    (e) => e.status === 401 && /rejected the email or password \(Skylight HTTP 401: {"errors":\[\]}\)/.test(e.message));
+    (e) => e.status === 401 && e.message === 'Skylight rejected the email or password.');
   await assert.rejects(fetchSkylightItems({ email: '', password: '', people: ['Derrick'], today: TODAY }, fetchImpl),
     /email and password are not set/);
   const r = await fetchSkylightItems({ email: 'e', password: 'pw', people: ['Pat'], today: TODAY }, fetchImpl);
@@ -126,4 +152,33 @@ test('settings: Skylight list names are tidied, empty by default', () => {
   assert.deepEqual(normalizeSettings({}).skylightLists, []);
   assert.deepEqual(normalizeSettings({ skylightLists: [' To Do ', '', 'To Do', 'Grocery'] }).skylightLists, ['To Do', 'Grocery']);
   assert.deepEqual(normalizeSettings({ skylightLists: 'nope' }).skylightLists, []);
+});
+
+test('sign-in: OAuth with cookie, CSRF and PKCE; version header and Bearer token on API calls', async () => {
+  const { fetchImpl, calls } = fakeSkylight({ chores: [chore('a', 'Trash', '2026-11-28', '1')] });
+  const r = await fetchSkylightItems({ email: ' e ', password: 'pw', people: ['Derrick'], today: TODAY }, fetchImpl);
+  assert.deepEqual(r.items.map((i) => i.title), ['Trash']);
+  const auth = calls.find((c) => c.path === '/oauth/authorize');
+  assert.match(auth.search, /redirect_uri=https%3A%2F%2Fourskylight\.com%2Fwelcome/);
+  assert.match(auth.search, /code_challenge_method=S256/);
+  assert.equal(calls.find((c) => c.path === '/auth/session').cookie, '_skylight_session=abc');
+  for (const c of calls.filter((x) => x.path.startsWith('/api/'))) {
+    assert.equal(c.auth, 'Bearer AT');
+    assert.equal(c.version, '2026-10-15');
+  }
+  assert.ok(!calls.some((c) => c.path === '/api/sessions'), 'old sign-in not used');
+});
+
+test('sign-in: falls back to the app redirect when the https one is refused; a pasted token skips sign-in', async () => {
+  const fb = fakeSkylight({ rejectHttpsRedirect: true, chores: [chore('a', 'Trash', '2026-11-28', '1')] });
+  const r = await fetchSkylightItems({ email: 'e', password: 'pw', people: ['Derrick'], today: TODAY }, fb.fetchImpl);
+  assert.equal(r.items.length, 1);
+  assert.match(fb.calls.filter((c) => c.path === '/oauth/authorize')[1].search, /redirect_uri=skylight-family%3A%2F%2Fwelcome/);
+
+  const tk = fakeSkylight({ chores: [chore('a', 'Trash', '2026-11-28', '1')] });
+  const r2 = await fetchSkylightItems({ token: 'PASTED', people: ['Derrick'], today: TODAY, apiVersion: '2027-01-01' }, tk.fetchImpl);
+  assert.equal(r2.items.length, 1);
+  assert.ok(!tk.calls.some((c) => c.path.startsWith('/oauth') || c.path.startsWith('/auth')));
+  assert.equal(tk.calls[0].version, '2027-01-01');
+  await assert.rejects(fetchSkylightItems({ token: 'OLD', people: ['Derrick'], today: TODAY }, tk.fetchImpl), /rejected SKYLIGHT_TOKEN/);
 });

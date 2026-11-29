@@ -93,6 +93,10 @@ What it pulls:
 
 It's one-way: checking a task off in DayTask doesn't check it off in Skylight.
 
+**Sign-in.** Skylight retired its old email/password sign-in in late 2026 (it now answers "This version of Skylight is no longer supported"). The function signs in the way Skylight's app does: it opens Skylight's sign-in page, posts your email and password, catches the one-time code Skylight redirects back with, swaps it for an access token, and sends `Skylight-Api-Version: 2026-10-15` on every call. These details come from community clients (pyskylight, skylight-mcp), not from Skylight. If Skylight changes the version again, set the secret `SKYLIGHT_API_VERSION` to the new value.
+
+**Fallback if automatic sign-in stops working:** sign in at https://app.ourskylight.com in a desktop browser, open the developer tools (F12), and copy the access token the site uses (Network tab: the `Authorization: Bearer ...` header on any `/api/` request). Save it as the secret `SKYLIGHT_TOKEN`. The function then uses it instead of signing in. Tokens expire (about a day, per community reports), so this is a stopgap: remove `SKYLIGHT_TOKEN` to go back to email and password.
+
 **Unofficial API.** Skylight has no public API. This uses the private API the Skylight phone app uses (`app.ourskylight.com`), so it can stop working if Skylight changes it. I couldn't reach Skylight while building this, so the request and response shapes are from what's publicly known about that API and are tested only against a fake. If the first real pull fails, the error message says which step failed (login, calendars, profiles, chores, lists).
 
 How it fits together:

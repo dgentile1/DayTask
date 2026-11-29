@@ -92,46 +92,151 @@ class SkylightError extends Error {
   constructor(message, status = 502) { super(message); this.status = status; }
 }
 
+// ---------------------------------------------------------------- sign-in
+// Skylight retired email/password sign-in at /api/sessions (late 2026: "This version of Skylight
+// is no longer supported"). The app now signs in with OAuth 2 + PKCE: open Skylight's sign-in
+// page, post the email/password form, catch the redirect carrying a one-time code, and swap the
+// code for an access token. Values below are from community clients (pyskylight, skylight-mcp).
+
+/** Sent on every API call; Skylight refuses clients that don't say which API version they speak. */
+export const SKYLIGHT_API_VERSION = '2026-10-15';
+const OAUTH_CLIENT_ID = 'skylight-mobile';
+const OAUTH_SCOPE = 'everything';
+// Tried in order: the newest reports say only the https one is accepted; older clients used the app scheme.
+const OAUTH_REDIRECTS = ['https://ourskylight.com/welcome', 'skylight-family://welcome'];
+const BROWSER_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148';
+
+const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const randomB64 = (n) => b64url(crypto.getRandomValues(new Uint8Array(n)));
+
+async function said(r) {
+  try { const t = (await r.text()).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160); return t ? `: ${t}` : ''; } catch { return ''; }
+}
+
+/** Minimal cookie jar: the sign-in page's session cookie must come back with the form post. */
+function cookieJar() {
+  const jar = new Map();
+  return {
+    take(res) {
+      const list = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie()
+        : (res.headers.get('set-cookie') ? res.headers.get('set-cookie').split(/,(?=\s*[^;,=\s]+=)/) : []);
+      for (const c of list) {
+        const [pair] = c.split(';');
+        const i = pair.indexOf('=');
+        if (i > 0) jar.set(pair.slice(0, i).trim(), pair.slice(i + 1).trim());
+      }
+    },
+    header() { return [...jar].map(([k, v]) => `${k}=${v}`).join('; '); },
+  };
+}
+
+/**
+ * Follows redirects by hand (keeping cookies) until one points at `redirectUri`, which carries
+ * the code. Returns { code, state } or { page: final non-redirect response }.
+ */
+async function follow(fetchImpl, jar, url, init, redirectUri) {
+  let res;
+  for (let hop = 0; hop < 10; hop++) {
+    res = await fetchImpl(url, { ...init, redirect: 'manual', headers: { ...init.headers, Cookie: jar.header() } });
+    jar.take(res);
+    const loc = res.headers.get('location');
+    if (res.status < 300 || res.status >= 400 || !loc) return { page: res, url };
+    const next = new URL(loc, url);
+    if (next.href.startsWith(redirectUri)) {
+      if (next.searchParams.get('error')) {
+        throw new SkylightError(`Skylight sign-in refused: ${next.searchParams.get('error_description') || next.searchParams.get('error')}.`, 401);
+      }
+      return { code: next.searchParams.get('code'), state: next.searchParams.get('state') };
+    }
+    url = next.href;
+    init = { method: 'GET', headers: init.headers }; // a redirect after a POST becomes a GET
+  }
+  throw new SkylightError('Skylight sign-in redirected too many times.');
+}
+
+async function oauthLogin(email, password, fetchImpl, apiVersion) {
+  let lastProblem = '';
+  for (const redirectUri of OAUTH_REDIRECTS) {
+    const verifier = randomB64(64);
+    const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+    const state = randomB64(16);
+    const jar = cookieJar();
+    const headers = { 'User-Agent': BROWSER_UA, Accept: 'text/html,application/xhtml+xml', 'Skylight-Api-Version': apiVersion };
+    const authorize = `${SKYLIGHT_BASE}/oauth/authorize?${new URLSearchParams({
+      response_type: 'code', client_id: OAUTH_CLIENT_ID, redirect_uri: redirectUri, scope: OAUTH_SCOPE,
+      state, code_challenge: challenge, code_challenge_method: 'S256', prompt: 'login',
+    })}`;
+
+    // a. The sign-in page (after any redirects): its form and CSRF token.
+    const first = await follow(fetchImpl, jar, authorize, { method: 'GET', headers }, redirectUri);
+    if (!first.page) { lastProblem = 'Skylight skipped the sign-in page unexpectedly.'; continue; }
+    if (first.page.status === 400) { lastProblem = `Skylight refused the sign-in request (HTTP 400${await said(first.page)}).`; continue; }
+    const html = await first.page.text();
+    const csrf = html.match(/name="authenticity_token"[^>]*value="([^"]+)"/)?.[1] || html.match(/value="([^"]+)"[^>]*name="authenticity_token"/)?.[1];
+    if (!csrf) { lastProblem = `Couldn't find Skylight's sign-in form (HTTP ${first.page.status}). Its sign-in page may have changed.`; continue; }
+    const action = html.match(/<form[^>]*action="([^"]*\/auth\/session[^"]*)"/)?.[1] || '/auth/session';
+
+    // b. Post email + password; the redirects end at redirectUri?code=...
+    const decode = (s) => s.replace(/&amp;/g, '&');
+    const posted = await follow(fetchImpl, jar, new URL(decode(action), first.url).href, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded', Origin: SKYLIGHT_BASE, Referer: first.url },
+      body: new URLSearchParams({ authenticity_token: decode(csrf), email, password }).toString(),
+    }, redirectUri);
+    if (!posted.code) {
+      const body = posted.page ? await posted.page.text() : '';
+      if (/password|incorrect|invalid/i.test(body) || posted.page?.status === 422 || posted.page?.status === 401) {
+        throw new SkylightError('Skylight rejected the email or password.', 401);
+      }
+      lastProblem = `Skylight sign-in didn't return a code (HTTP ${posted.page?.status ?? '?'}).`;
+      continue;
+    }
+    if (posted.state && posted.state !== state) throw new SkylightError('Skylight sign-in returned a mismatched state; try again.');
+
+    // c. Swap the code for an access token.
+    const tok = await fetchImpl(`${SKYLIGHT_BASE}/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json', 'Skylight-Api-Version': apiVersion },
+      body: new URLSearchParams({
+        client_id: OAUTH_CLIENT_ID, grant_type: 'authorization_code', code: posted.code,
+        code_verifier: verifier, redirect_uri: redirectUri, scope: OAUTH_SCOPE,
+      }).toString(),
+    });
+    if (!tok.ok) { lastProblem = `Skylight wouldn't swap the sign-in code for a token (HTTP ${tok.status}${await said(tok)}).`; continue; }
+    const json = await tok.json();
+    if (!json.access_token) { lastProblem = 'Skylight returned no access token.'; continue; }
+    return json.access_token;
+  }
+  throw new SkylightError(`${lastProblem} If this keeps happening, see README "Skylight" for the SKYLIGHT_TOKEN fallback.`);
+}
+
 /**
  * Logs in to Skylight and returns the unfinished items to import.
- * @param {{email: string, password: string, people: string[], lists: string[], today: string, frame?: string}} opts
+ * @param {{email: string, password: string, people: string[], lists: string[], today: string, frame?: string,
+ *          token?: string, apiVersion?: string}} opts
+ *   token: a Skylight access token to use instead of signing in; apiVersion: overrides SKYLIGHT_API_VERSION;
  *   people: profile names on Skylight's chore chart (e.g. ["Derrick"]); lists: Skylight list names to include;
  *   frame: which Skylight calendar, by name or id, if the account has more than one.
  * @param {typeof fetch} fetchImpl
  */
 export async function fetchSkylightItems(opts, fetchImpl) {
   const { email, password, today } = opts;
-  if (!email || !password) throw new SkylightError('Skylight email and password are not set on the server (see README).', 500);
+  if (!opts.token && (!email || !password)) throw new SkylightError('Skylight email and password are not set on the server (see README).', 500);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(today || '')) throw new SkylightError('Missing today\'s date.', 400);
   const people = (opts.people || []).map((p) => String(p).trim()).filter(Boolean);
   const lists = (opts.lists || []).map((l) => String(l).trim()).filter(Boolean);
 
-  // 1. Log in. Skylight answers with a user id and token, sent back as Basic auth.
-  const login = await fetchImpl(`${SKYLIGHT_BASE}/api/sessions`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    // The extra fields match what the Skylight phone app sends when signing in.
-    body: JSON.stringify({
-      email: String(email).trim(), password,
-      name: '', phone: '', resettingPassword: 'false', textMeTheApp: 'true', agreedToMarketing: 'true',
-    }),
-  });
-  if (!login.ok) {
-    // Pass on what Skylight said, so a wrong password can be told apart from a changed API.
-    let said = '';
-    try { said = (await login.text()).replace(/\s+/g, ' ').slice(0, 200); } catch { /* no body */ }
-    const why = login.status === 401 || login.status === 422 ? 'Skylight rejected the email or password' : 'Skylight login failed';
-    throw new SkylightError(`${why} (Skylight HTTP ${login.status}${said ? `: ${said}` : ''}).`, login.status === 401 || login.status === 422 ? 401 : 502);
-  }
-  const session = await login.json();
-  const userId = session?.data?.id;
-  const token = session?.data?.attributes?.token;
-  if (!userId || !token) throw new SkylightError('Skylight login worked but returned no token. Its API may have changed.');
-  const auth = `Basic ${btoa(`${userId}:${token}`)}`;
+  // 1. Log in (OAuth, like Skylight's own app), or use a token you pasted in (SKYLIGHT_TOKEN).
+  const apiVersion = opts.apiVersion || SKYLIGHT_API_VERSION;
+  const accessToken = opts.token ? String(opts.token).trim() : await oauthLogin(String(email).trim(), password, fetchImpl, apiVersion);
+  const auth = `Bearer ${accessToken}`;
 
   const get = async (path) => {
-    const r = await fetchImpl(`${SKYLIGHT_BASE}${path}`, { headers: { Authorization: auth, Accept: 'application/json' } });
-    if (!r.ok) throw new SkylightError(`Skylight request failed: ${path.replace(/\?.*/, '')} (HTTP ${r.status}).`);
+    const r = await fetchImpl(`${SKYLIGHT_BASE}${path}`, {
+      headers: { Authorization: auth, Accept: 'application/json', 'Skylight-Api-Version': apiVersion },
+    });
+    if (r.status === 401 && opts.token) throw new SkylightError('Skylight rejected SKYLIGHT_TOKEN. It has probably expired: copy a new one, or remove it to sign in with email and password.', 401);
+    if (!r.ok) throw new SkylightError(`Skylight request failed: ${path.replace(/\?.*/, '')} (HTTP ${r.status}${await said(r)}).`);
     return r.json();
   };
 

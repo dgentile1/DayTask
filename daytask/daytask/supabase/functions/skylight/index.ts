@@ -7,6 +7,8 @@
 //   SKYLIGHT_EMAIL, SKYLIGHT_PASSWORD  your Skylight login
 //   SKYLIGHT_ALLOWED_EMAILS            DayTask sign-in emails allowed to use this (comma separated)
 //   SKYLIGHT_FRAME                     optional: which Skylight calendar, if you have more than one
+//   SKYLIGHT_TOKEN                     optional: a Skylight access token to use instead of signing in
+//   SKYLIGHT_API_VERSION               optional: overrides the Skylight-Api-Version header
 //
 // Request body: { people: string[], lists: string[], today: "YYYY-MM-DD" }
 // Response:     { items, people, lists, warnings }  or  { error }
@@ -45,6 +47,8 @@ Deno.serve(async (req) => {
       email: Deno.env.get('SKYLIGHT_EMAIL') || '',
       password: Deno.env.get('SKYLIGHT_PASSWORD') || '',
       frame: Deno.env.get('SKYLIGHT_FRAME') || undefined,
+      token: Deno.env.get('SKYLIGHT_TOKEN') || undefined,
+      apiVersion: Deno.env.get('SKYLIGHT_API_VERSION') || undefined,
       people: Array.isArray(body.people) ? body.people : [],
       lists: Array.isArray(body.lists) ? body.lists : [],
       today: String(body.today || ''),
