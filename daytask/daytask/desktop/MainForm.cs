@@ -31,6 +31,11 @@ internal sealed class MainForm : Form
     private Rectangle _lastNormalBounds;
     private int _lastNormalDpi;
 
+    private const int WmSysCommand = 0x0112, ScMaximize = 0xF030, ScRestore = 0xF120;
+    /// <summary>The window's rectangle just before it was maximized, to put back on restore.</summary>
+    private Rectangle? _preMaximize;
+    private int _preMaximizeDpi;
+
     private readonly WebView2 _web = new() { Dock = DockStyle.Fill };
     private readonly DesktopState _state = DesktopState.Load();
     private readonly string _appUrl = DesktopConfig.LoadAppUrl();
@@ -121,7 +126,9 @@ internal sealed class MainForm : Form
         var scale = DeviceDpi / 96f;
         var minimum = new Size((int)Math.Round(MinWidth * scale), (int)Math.Round(MinHeight * scale));
         var frame = WindowScaling.FrameWidth(CreateParams.Style, CreateParams.ExStyle, DeviceDpi);
-        var maxWidth = (int)Math.Ceiling((ContentWidth + ExtraWidth) * scale) + frame;
+        // Page zoom (Ctrl+minus) shrinks the content on screen, so the window it needs shrinks too.
+        var zoom = _web.IsHandleCreated && _web.ZoomFactor > 0 ? _web.ZoomFactor : 1.0;
+        var maxWidth = (int)Math.Ceiling((ContentWidth + ExtraWidth) * scale * zoom) + frame;
         return (minimum, Math.Max(maxWidth, minimum.Width));
     }
 
@@ -160,6 +167,32 @@ internal sealed class MainForm : Form
                 base.WndProc(ref m);
                 var (minimum, maxWidth) = SizeLimits();
                 WindowScaling.LimitTrackSize(m.LParam, minimum, maxWidth);
+                return;
+            }
+
+            // Maximize / restore from the title bar or its buttons. The width cap makes the maximized
+            // window narrower than the screen, and the restore then came back at the maximized
+            // height. Note the size just before maximizing and put it back after the restore.
+            case WmSysCommand when IsHandleCreated:
+            {
+                var command = (int)((long)m.WParam & 0xFFF0);
+                if (command == ScMaximize && WindowState == FormWindowState.Normal)
+                {
+                    var b = Bounds;
+                    if (b.Width > 0 && b.Height > 0 && b.X > ParkedEdge && b.Y > ParkedEdge)
+                        (_preMaximize, _preMaximizeDpi) = (b, DeviceDpi);
+                }
+                base.WndProc(ref m);
+                if (command == ScRestore && WindowState == FormWindowState.Normal
+                    && _preMaximize is { } wanted && _preMaximizeDpi == DeviceDpi)
+                {
+                    _preMaximize = null;
+                    BeginInvoke(() =>
+                    {
+                        if (!IsDisposed && WindowState == FormWindowState.Normal && Bounds != wanted)
+                            Bounds = WindowScaling.ClampToWorkingArea(wanted);
+                    });
+                }
                 return;
             }
 
@@ -260,6 +293,7 @@ internal sealed class MainForm : Form
         var core = _web.CoreWebView2;
         core.WebMessageReceived += OnWebMessage;
         core.NavigationCompleted += OnNavigationCompleted;
+        _web.ZoomFactorChanged += (_, _) => ApplyWidthCap(); // the cap depends on the zoom
         // Ctrl+Shift+T toggles always-on-top. The WinForms wrapper doesn't surface
         // CoreWebView2Controller.AcceleratorKeyPressed, so the page reports the key instead.
         await core.AddScriptToExecuteOnDocumentCreatedAsync("""
