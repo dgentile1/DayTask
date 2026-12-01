@@ -659,29 +659,49 @@ html { scroll-padding-top: calc(env(safe-area-inset-top, 0px) + var(--topbar-h, 
 a.primary { display: inline-block; text-decoration: none; }
 .granola-signin .hint { margin: 0; }
 /* Notes list: categories in a pane on the left, notes by day on the right. On a narrow screen
-   (a phone) the pane sits above the list and its categories wrap like chips. */
+   (a phone) the pane sits above the list, folded into one button that shows the category you're
+   in; tap it for the full list. Every grid here has minmax(0, 1fr) columns: a long category name
+   that won't wrap must not widen its column and spill into the notes. */
 .notes-shell { container: notes / inline-size; margin: 14px; }
-.notes-grid { display: grid; gap: 12px; }
-.notes-main { display: grid; gap: 10px; align-content: start; min-width: 0; }
-.notes-top { display: grid; gap: 8px; }
+.notes-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.notes-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-content: start; min-width: 0; }
+.notes-top { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .notes-top input[type="search"] { margin: 0; }
-.notes-pane { display: grid; gap: 6px; align-content: start; min-width: 0; }
-.notes-pane-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 0 6px; }
+.notes-pane { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; align-content: start; min-width: 0; }
+.notes-pane-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 6px; min-width: 0; }
 .notes-pane-head h2 { margin: 0; font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
-.notes-cats { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
-.notes-cat {
-  display: flex; align-items: center; gap: 7px; border: 1px solid var(--line); background: var(--surface);
-  border-radius: 999px; padding: 4px 11px; font-size: .9rem; color: var(--ink); text-align: left; max-width: 100%;
+.notes-pane-head .link { flex: none; }
+.notes-pane-toggle {
+  display: none; flex: 1; min-width: 0; align-items: center; gap: 8px; text-align: left;
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: var(--radius); padding: 8px 10px; font-weight: 700;
 }
-.notes-cat .cat-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.notes-cat .count { color: var(--muted); font-size: .8rem; margin-left: auto; padding-left: 6px; }
-.notes-cat[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
-.notes-cat[aria-pressed="true"] .count { color: inherit; opacity: .8; }
+.notes-pane-toggle .cat-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.notes-pane-toggle .count { color: var(--muted); font-weight: 400; font-size: .85rem; }
+.notes-pane-toggle .chev { margin-left: auto; color: var(--muted); transition: transform .15s; }
+.notes-pane-toggle[aria-expanded="true"] .chev { transform: rotate(180deg); }
+.notes-cats { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0; }
+.notes-cats li { min-width: 0; }
+.notes-cat {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; border: 0; background: none;
+  border-radius: var(--radius); padding: 7px 8px; font-size: .92rem; color: var(--ink); text-align: left;
+}
+.notes-cat:hover { background: var(--surface); }
+.notes-cat .cat-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.notes-cat .count { flex: none; color: var(--muted); font-size: .8rem; padding-left: 4px; }
+.notes-cat[aria-pressed="true"] { background: var(--surface); box-shadow: inset 3px 0 0 var(--work); font-weight: 700; }
 .cat-ico, .note-ico { display: inline-flex; flex: none; }
-.cat-ico svg, .note-ico svg, .cat-pill svg, .notecat-drag svg, .why svg {
+.cat-ico { color: var(--muted); }
+.cat-ico svg, .note-ico svg, .cat-pill svg, .notecat-drag svg, .why svg, .notes-pane-toggle svg {
   width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
 }
-.cat-ico { display: none; } /* chips on a phone: names only */
+/* Narrow: the folded pane */
+@container notes (max-width: 559px) {
+  .notes-pane-head h2 { display: none; }
+  .notes-pane-head { padding: 0; }
+  .notes-pane-toggle { display: flex; }
+  .notes-pane:not(.open):not(.editing) .notes-cats { display: none; }
+  .notes-pane.open .notes-cats { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: 4px; }
+}
 
 /* Edit: rename, reorder (drag the dots or the arrows), add, delete */
 .notecat-sort { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; }
@@ -731,15 +751,9 @@ a.primary { display: inline-block; text-decoration: none; }
 
 /* Wide enough: the pane on the left, the list beside it */
 @container notes (min-width: 560px) {
-  .notes-grid { grid-template-columns: 210px minmax(0, 1fr); gap: 18px; align-items: start; }
+  .notes-grid { grid-template-columns: 230px minmax(0, 1fr); gap: 20px; align-items: start; }
   .notes-grid.editing { grid-template-columns: 300px minmax(0, 1fr); }
   .notes-pane { position: sticky; top: calc(var(--topbar-h, 0px) + 10px); }
-  .notes-cats { display: grid; gap: 2px; }
-  .notes-cat { width: 100%; border: 0; background: none; border-radius: var(--radius); padding: 7px 8px; }
-  .notes-cat:hover { background: var(--surface); }
-  .notes-cat[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: inset 3px 0 0 var(--work); font-weight: 700; }
-  .notes-cat[aria-pressed="true"] .count { opacity: 1; color: var(--muted); }
-  .cat-ico { display: inline-flex; color: var(--muted); }
 }
 .note-detail h2 { font-size: 1.25rem; overflow-wrap: anywhere; }
 .note-sub { margin: 0; color: var(--muted); font-size: .9rem; }

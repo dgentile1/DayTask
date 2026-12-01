@@ -57,6 +57,7 @@ const state = {
   notesQuery: '',
   notesTextMatches: null, // Set of ids whose text matched the search on the server
   catEditing: false,
+  notesPaneOpen: false, // phone: the folded categories pane is open
   noteEdit: null,       // { id, text, start } while a note's enhanced notes are being edited
   noteShowOriginal: false, // an edited note is showing Granola's version
   // Granola sync: through the desktop shell, or (phone, browser) from this page with its own sign-in.
@@ -2186,7 +2187,8 @@ function wireView() {
       case 'note-edit-cancel': cancelNoteEdit(); break;
       case 'note-revert': revertNoteEdit(state.noteOpen); break;
       case 'note-show-original': state.noteShowOriginal = !state.noteShowOriginal; render({ force: true }); break;
-      case 'notes-filter': state.notesFilter = btn.dataset.val; render({ force: true }); break;
+      case 'notes-filter': state.notesFilter = btn.dataset.val; state.notesPaneOpen = false; render({ force: true }); break;
+      case 'notes-pane-toggle': state.notesPaneOpen = !state.notesPaneOpen; render({ force: true }); break;
       case 'notecats-edit': state.catEditing = !state.catEditing; render({ force: true }); break;
       case 'notecat-add': addCategory(btn.closest('.notes-pane').querySelector('[data-notecat-new]')); break;
       case 'notecat-delete': deleteCategory(btn.dataset.notecat); break;
@@ -2744,8 +2746,19 @@ function notesListHtml() {
 /** The left pane: your categories to filter by, or (Edit) to rename, reorder, add and delete. */
 function notesPaneHtml() {
   const cats = state.settings.noteCategories;
+  const counts = categoryCounts(state.notes, cats);
+  const f = state.notesFilter;
+  const current = f === 'all' ? { icon: NOTE_ICONS.all, name: 'All notes', n: counts.all }
+    : f === 'none' ? { icon: NOTE_ICONS.none, name: 'Uncategorized', n: counts.none }
+      : { icon: NOTE_ICONS.folder, name: categoryName(f) || 'All notes', n: counts[f] || 0 };
+  // On a phone the pane is folded into this button; on a computer it's hidden and the list shows.
+  const toggle = state.catEditing ? '' : `<button type="button" class="notes-pane-toggle" data-act="notes-pane-toggle" aria-expanded="${state.notesPaneOpen}" aria-label="Category: ${esc(current.name)}. Show categories">
+      <span class="cat-ico">${current.icon}</span><span class="cat-name">${esc(current.name)}</span><span class="count">${current.n}</span>
+      <span class="chev" aria-hidden="true">▾</span>
+    </button>`;
   const head = `<div class="notes-pane-head">
       <h2>Categories</h2>
+      ${toggle}
       <button type="button" class="link" data-act="notecats-edit" aria-expanded="${state.catEditing}">${state.catEditing ? 'Done' : cats.length ? 'Edit' : 'Add'}</button>
     </div>`;
   if (state.catEditing) {
@@ -2764,10 +2777,9 @@ function notesPaneHtml() {
       <p class="why">Drag the dots or use the arrows to reorder. Edit a name to rename it. A new note in a Granola folder with the same name as a category goes into it on its own.</p>
     </nav>`;
   }
-  const counts = categoryCounts(state.notes, cats);
   const item = (val, icon, label, n) => `<li><button type="button" class="notes-cat" data-act="notes-filter" data-val="${esc(val)}" aria-pressed="${state.notesFilter === val}">
       <span class="cat-ico">${icon}</span><span class="cat-name">${esc(label)}</span><span class="count">${n}</span></button></li>`;
-  return `<nav class="notes-pane" aria-label="Note categories">${head}
+  return `<nav class="notes-pane${state.notesPaneOpen ? ' open' : ''}" aria-label="Note categories">${head}
     <ul class="notes-cats">
       ${item('all', NOTE_ICONS.all, 'All notes', counts.all)}
       ${cats.map((c) => item(c.id, NOTE_ICONS.folder, c.name, counts[c.id] || 0)).join('')}
@@ -3377,7 +3389,19 @@ async function main() {
 
 // Keep the app's own files on the device so it opens offline (needs https or localhost).
 if ('serviceWorker' in navigator && window.isSecureContext) {
-  navigator.serviceWorker.register('sw.js').catch((err) => console.warn('Offline support unavailable', err));
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then((reg) => {
+    // A phone keeps the app open for days, so look for a new version each time it comes back too.
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+  }).catch((err) => console.warn('Offline support unavailable', err));
+  // A new version has taken over (it caches its own files first): switch to it, unless you're
+  // in the middle of something, in which case it loads the next time you open DayTask.
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return;
+    if (!state.noteEdit && !settingsDirty && !isTyping() && !dragging) { reloading = true; location.reload(); return; }
+    toast('A new version of DayTask is ready. It loads the next time you open the app.');
+  });
 }
 
 main();
