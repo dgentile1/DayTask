@@ -13,6 +13,7 @@ import {
 import { runGranolaImport } from './integrations/granola/importer.js';
 import { parseMcpMeetings, planGranolaSave, latestGranolaUpdate, shownSummary, editToStore, filterNotes, categoryCounts, groupNotesByMonth, MAX_CATEGORIES as MAX_NOTE_CATEGORIES, MAX_CATEGORY_LENGTH as MAX_NOTE_CATEGORY_LENGTH } from './integrations/granola/notes.js';
 import { renderMarkdown } from './core/markdown.js';
+import { GranolaMcp, registerClient, startDeviceSignIn, waitForApproval, refreshSignIn, revokeSignIn, runGranolaSync, granolaLoginStore, withGranolaLock } from './integrations/granola/mcp.js';
 import { runSkylightImport } from './integrations/skylight/importer.js';
 import { host } from './host.js';
 import { WEB_VERSION } from './version.js';
@@ -58,7 +59,10 @@ const state = {
   catEditing: false,
   noteEdit: null,       // { id, text, start } while a note's enhanced notes are being edited
   noteShowOriginal: false, // an edited note is showing Granola's version
-  granola: { connected: false, plan: null, syncing: false, done: 0, total: 0, added: 0, lastSync: null, error: null, limited: false }, // desktop shell's Granola sync
+  // Granola sync: through the desktop shell, or (phone, browser) from this page with its own sign-in.
+  // signIn: the page's sign-in in progress { stage: 'starting'|'code'|'checking'|'error', userCode, url, verifyUri, error }.
+  // manage: the page's "Granola account" panel is open.
+  granola: { connected: false, plan: null, email: null, syncing: false, done: 0, total: 0, added: 0, lastSync: null, error: null, limited: false, signIn: null, manage: false },
   skylightBusy: false,
   skylightResult: null, // { added, skipped, warnings, people, lists } from the last Skylight pull
   skylightError: null,  // last Skylight pull's error, shown in a red box above the due-soon list until closed
@@ -1602,12 +1606,14 @@ function settingsHtml() {
     <label>Skylight lists to include (comma separated)<input type="text" name="skylightLists" value="${esc(s.skylightLists.join(', '))}" placeholder="None: chores only"></label>
     <p class="hint" style="margin:0">Unfinished items on these Skylight lists come in along with your chores. Use the list names exactly as Skylight shows them.</p>
     <label><input type="checkbox" name="skylightAutoPull" ${s.skylightAutoPull ? 'checked' : ''}> Pull from Skylight when the app opens</label>
-    ${host.available ? `<h2>Meeting notes</h2>
+    <h2>Meeting notes</h2>
     <div class="granola-key-row">
       <span>Meeting notes: <strong>${state.granola.connected ? `Granola connected${state.granola.plan ? ` (${esc(state.granola.plan)} plan)` : ''}` : 'Granola not connected'}</strong></span>
       <button type="button" class="plain" data-act="granola-connect">${state.granola.connected ? 'Manage' : 'Connect Granola'}</button>
     </div>
-    <p class="hint" style="margin:0">The desktop app pulls your enhanced notes into the Notes tab when it opens and every 15 minutes, through Granola's official MCP connection. The sign-in is kept on this computer only, encrypted with your Windows sign-in.${state.granola.plan === 'free' ? " Granola's free plan shares the last 30 days of meetings and up to 10 reads an hour." : ''}</p>` : ''}
+    <p class="hint" style="margin:0">${host.available
+    ? "The desktop app pulls your enhanced notes into the Notes tab when it opens and every 15 minutes, through Granola's official MCP connection. The sign-in is kept on this computer only, encrypted with your Windows sign-in."
+    : "This device pulls your enhanced notes into the Notes tab when DayTask opens, when you come back to it and every 15 minutes while it's open, through Granola's official MCP connection. The sign-in is kept in this browser only. Each device you use connects on its own."}${state.granola.plan === 'free' ? " Granola's free plan shares the last 30 days of meetings and up to 10 reads an hour." : ''}</p>
 `,
     look: `
     <h2>Colors</h2>
@@ -2167,7 +2173,10 @@ function wireView() {
       case 'note-remove': removeNote(btn.dataset.note); break;
       case 'note-tasks': noteToTasks(btn.dataset.note); break;
       case 'granola-sync': requestGranolaSync({ manual: true }); break;
-      case 'granola-connect': host.granolaConnect(); break;
+      case 'granola-connect': granolaConnect(); break;
+      case 'granola-signin-cancel': cancelWebGranolaSignIn(); break;
+      case 'granola-disconnect': disconnectWebGranola(); break;
+      case 'granola-manage-close': state.granola.manage = false; render(); break;
       case 'force-import': doImport([btn.dataset.fp]); break;
       case 'skylight-pull': doSkylightPull(); break;
       case 'skylight-error-close': state.skylightError = null; render(); break;
@@ -2176,7 +2185,7 @@ function wireView() {
       case 'signout': {
         const n = sync.status().pending;
         if (n && !confirm(`${n} change${n === 1 ? ' hasn\'t' : 's haven\'t'} reached Supabase yet and will be lost if you sign out now. Sign out anyway?`)) break;
-        guarded(async () => { unsubscribe?.(); sync.clearDevice(); await store.signOut().catch(() => {}); location.reload(); });
+        guarded(async () => { unsubscribe?.(); sync.clearDevice(); granolaLogin()?.remove(); await store.signOut().catch(() => {}); location.reload(); });
         break;
       }
     }
@@ -2541,6 +2550,7 @@ function addSubtaskFromInput(input) {
 // Granola's enhanced notes, pulled by the desktop app (it holds the Granola sign-in), kept in Supabase
 // so they can be read on any device, and sorted into categories (settings.noteCategories).
 const GRANOLA_SYNC_MS = 15 * 60_000;
+const GRANOLA_RESUME_MS = 5 * 60_000; // coming back to the page checks Granola again, at most this often
 let granolaChain = Promise.resolve(); // batches from the shell are saved one after another
 let granolaBatchFailed = null;        // a batch couldn't be saved: skip the rest, so the next sync resumes after the last good one
 let notesReloadTimer;
@@ -2583,16 +2593,58 @@ const peopleLabel = (n) => {
 };
 const clockOf = (d) => formatClock(`${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`);
 
-function granolaStatusHtml() {
-  if (!host.available) return '<p class="hint notes-hint">New notes arrive from Granola through the DayTask desktop app.</p>';
+/** The page's own Granola sign-in (phone, browser): the code to check and the link to approve it. */
+function granolaSignInHtml() {
+  const s = state.granola.signIn;
+  const cancel = '<button type="button" class="plain" data-act="granola-signin-cancel">Cancel</button>';
+  if (s.stage === 'code') {
+    return `<div class="result granola-setup granola-signin" role="status">
+      <p>Approve DayTask in Granola, and check that Granola shows this code:</p>
+      <p class="granola-code">${esc(s.userCode)}</p>
+      <div class="granola-signin-actions">
+        <a class="primary" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">Open Granola to approve</a>
+        ${cancel}
+      </div>
+      <p class="hint">Waiting for you to approve… Then come back here; it carries on by itself. The link doesn't open? Go to ${esc(s.verifyUri)} and enter the code.</p>
+    </div>`;
+  }
+  if (s.stage === 'error') {
+    return `<div class="result granola-setup granola-signin">
+      <p class="why">Not connected: ${esc(s.error)}.</p>
+      <div class="granola-signin-actions"><button type="button" class="primary" data-act="granola-connect">Try again</button>${cancel}</div>
+    </div>`;
+  }
+  const line = s.stage === 'checking' ? 'Connected. Checking your Granola account…' : 'Starting the sign-in…';
+  return `<div class="result granola-setup granola-signin" role="status"><p>${line}</p><div>${cancel}</div></div>`;
+}
+
+/** The page's "Granola account" panel: who's connected, and Disconnect. */
+function granolaManageHtml() {
   const g = state.granola;
+  return `<div class="result granola-setup">
+    <p>This device is connected to Granola${g.email ? ` as <strong>${esc(g.email)}</strong>` : ''}${g.plan ? ` (${esc(g.plan)} plan)` : ''}. It checks for new enhanced notes when DayTask opens, when you come back to it and every 15 minutes while it's open.</p>
+    ${g.plan === 'free' ? "<p class=\"hint\">Granola's free plan shares the last 30 days of meetings and up to 10 reads an hour, so a long backlog arrives over a few syncs.</p>" : ''}
+    <div class="granola-signin-actions">
+      <button type="button" class="plain danger-text" data-act="granola-disconnect">Disconnect this device</button>
+      <button type="button" class="plain" data-act="granola-manage-close">Done</button>
+    </div>
+  </div>`;
+}
+
+function granolaStatusHtml() {
+  const g = state.granola;
+  if (!host.available && g.signIn) return granolaSignInHtml();
   if (!g.connected) {
+    const why = g.error ? `${g.error.charAt(0).toUpperCase()}${g.error.slice(1)}${/[.!?]$/.test(g.error) ? '' : '.'}` : '';
     return `<div class="result granola-setup">
-      ${g.error ? `<p class="why">${esc(g.error)}</p>` : ''}
-      <p>Connect Granola to pull your enhanced notes in automatically. You approve DayTask once in your browser; it works with every Granola plan.</p>
+      ${why ? `<p class="why">${esc(why)}</p>` : ''}
+      <p>${host.available
+    ? "Connect Granola to pull your enhanced notes in automatically. You approve DayTask once in your browser; it works with every Granola plan."
+    : "Connect Granola to pull your enhanced notes in on this device. You approve DayTask once in Granola's page; it works with every Granola plan. (Notes the desktop app already pulled in show here either way.)"}</p>
       <div><button type="button" class="primary" data-act="granola-connect">Connect Granola</button></div>
     </div>`;
   }
+  if (!host.available && g.manage) return granolaManageHtml();
   let line;
   if (g.syncing) line = g.total ? `Getting notes from Granola… ${g.done} of ${g.total}` : 'Checking Granola for new notes…';
   else if (g.error) line = `Granola sync failed: ${g.error}`;
@@ -2887,18 +2939,133 @@ function deleteCategory(id) {
   render({ force: true });
 }
 
-// ---- Granola sync (desktop only). The page says where to resume; the shell fetches and sends
-// batches oldest change first, so a sync that stops halfway picks up after the last saved note.
+// ---- Granola sync. The page says where to resume; the desktop shell (or, on a phone or in a
+// browser, this page itself) fetches and hands over batches oldest change first, so a sync that
+// stops halfway picks up after the last saved note.
 function requestGranolaSync({ manual = false } = {}) {
   const g = state.granola;
-  if (!host.available || g.syncing) return;
-  if (!g.connected) { if (manual) host.granolaConnect(); return; }
+  if (g.syncing) return;
+  if (!g.connected) { if (manual) granolaConnect(); return; }
   if (!state.notesLoaded) { if (manual) toast(state.notesError || 'Notes are still loading.'); return; }
   if (!navigator.onLine) { if (manual) toast("You're offline."); return; }
   Object.assign(g, { syncing: true, done: 0, total: 0, added: 0, error: null, limited: false });
   granolaBatchFailed = null;
-  host.granolaSync(latestGranolaUpdate(state.notes));
+  const since = latestGranolaUpdate(state.notes);
+  if (host.available) host.granolaSync(since);
+  else runWebGranolaSync(since);
   if (state.view === 'notes') render();
+}
+
+/** Connect Granola / Manage: the desktop shell's window, or the page's own sign-in on the Notes tab. */
+function granolaConnect() {
+  if (host.available) { host.granolaConnect(); return; }
+  if (state.view !== 'notes') switchView('notes');
+  state.noteOpen = null;
+  if (state.granola.connected) { state.granola.manage = !state.granola.manage; render(); return; }
+  startWebGranolaSignIn();
+}
+
+// ---- Granola from the page (phone, browser): the same sign-in and sync the desktop shell does.
+let granolaLoginCache = null;
+function granolaLogin() {
+  if (!userId) return null;
+  if (granolaLoginCache?.userId !== userId) granolaLoginCache = { userId, store: granolaLoginStore(userId) };
+  return granolaLoginCache.store;
+}
+
+/** At startup: is this device signed in to Granola? */
+function loadWebGranolaLogin() {
+  if (host.available) return;
+  const login = granolaLogin()?.load();
+  Object.assign(state.granola, { connected: !!login, email: login?.email || null, plan: login?.plan || null });
+}
+
+let granolaSignInAbort = null;
+async function startWebGranolaSignIn() {
+  const g = state.granola;
+  granolaSignInAbort?.abort();
+  const ac = new AbortController();
+  granolaSignInAbort = ac;
+  g.signIn = { stage: 'starting' };
+  g.error = null;
+  render();
+  try {
+    const logins = granolaLogin();
+    let clientId = logins.clientId();
+    if (!clientId) { clientId = await registerClient(); logins.saveClientId(clientId); }
+    const code = await startDeviceSignIn(clientId);
+    if (ac.signal.aborted) return;
+    g.signIn = { stage: 'code', userCode: code.userCode, url: code.verificationUriComplete, verifyUri: code.verificationUri };
+    render();
+    const tokens = await waitForApproval(clientId, code, { signal: ac.signal });
+    if (!tokens.refreshToken) throw new Error("Granola didn't allow DayTask to stay signed in");
+    g.signIn = { stage: 'checking' };
+    render();
+    let email = null; let plan = null;
+    try {
+      const mcp = new GranolaMcp(tokens.accessToken, { version: WEB_VERSION });
+      await mcp.initialize();
+      const info = JSON.parse(await mcp.callTool('get_account_info', {}));
+      email = typeof info?.email === 'string' ? info.email : null;
+      plan = typeof info?.mcp_plan === 'string' ? info.mcp_plan : null;
+    } catch { /* only for display */ }
+    if (ac.signal.aborted) return;
+    logins.save({ clientId, refreshToken: tokens.refreshToken, email, plan });
+    Object.assign(g, { connected: true, email, plan, signIn: null, error: null, manage: false });
+    granolaSignInAbort = null;
+    render();
+    requestGranolaSync();
+  } catch (err) {
+    if (ac.signal.aborted) return;
+    g.signIn = { stage: 'error', error: err?.message || String(err) };
+    render();
+  }
+}
+
+function cancelWebGranolaSignIn() {
+  granolaSignInAbort?.abort();
+  granolaSignInAbort = null;
+  state.granola.signIn = null;
+  render();
+}
+
+async function disconnectWebGranola() {
+  const logins = granolaLogin();
+  const login = logins?.load();
+  logins?.remove();
+  Object.assign(state.granola, { connected: false, email: null, plan: null, manage: false, error: null, lastSync: null });
+  render();
+  if (login) await revokeSignIn(login);
+  toast('Granola disconnected on this device.');
+}
+
+/** Fetch from Granola in the page, handing batches to the same code the desktop shell's go through. */
+async function runWebGranolaSync(since) {
+  const logins = granolaLogin();
+  const done = (m) => { granolaChain = granolaChain.then(() => finishGranolaSync(m)); };
+  try {
+    const result = await withGranolaLock(async () => {
+      const login = logins.load(); // read inside the lock: another tab may have just replaced it
+      if (!login) throw Object.assign(new Error("Granola isn't connected"), { kind: 'signedOut' });
+      const tokens = await refreshSignIn(login);
+      if (tokens.refreshToken && tokens.refreshToken !== login.refreshToken) logins.save({ ...login, refreshToken: tokens.refreshToken }); // Granola may rotate it
+      const mcp = new GranolaMcp(tokens.accessToken, { version: WEB_VERSION });
+      await mcp.initialize();
+      return runGranolaSync((name, args) => mcp.callTool(name, args), since, async (meetings, doneCount, total) => {
+        granolaChain = granolaChain.then(() => saveGranolaBatch({ meetings, done: doneCount, total }));
+        await granolaChain;
+        if (granolaBatchFailed) throw granolaBatchFailed; // stop reading: the next sync resumes after the last saved note
+      });
+    });
+    done({ count: result.fetched, limited: result.limited });
+  } catch (err) {
+    if (err?.kind === 'limited') { done({ count: 0, limited: true }); return; }
+    if (err?.kind === 'signedOut') {
+      logins?.remove();
+      Object.assign(state.granola, { connected: false, email: null, plan: null, manage: false });
+    }
+    done({ count: 0, error: granolaBatchFailed ? null : (err?.message || String(err)) });
+  }
 }
 
 async function saveGranolaBatch(m) {
@@ -3038,19 +3205,39 @@ async function startApp(uid) {
   window.addEventListener('online', () => { if (!state.notesLoaded) scheduleNotesReload(); });
   await reload();
   askAboutExtension();
+  loadWebGranolaLogin();
   loadNotes().then(() => requestGranolaSync());
   if (state.settings.skylightAutoPull) doSkylightPull({ auto: true }); // once per app open, in the background
   unsubscribe?.();
   unsubscribe = store.subscribe(
     (change) => (change?.table === 'meeting_notes' ? scheduleNotesReload() : scheduleReload()),
     (ok) => { state.online = ok; renderBand(); });
-  setInterval(() => requestGranolaSync(), GRANOLA_SYNC_MS);
+  // The page's own sync only while it's on screen: a phone in a pocket shouldn't spend Granola's hourly reads.
+  setInterval(() => { if (host.available || !document.hidden) requestGranolaSync(); }, GRANOLA_SYNC_MS);
   setInterval(() => guarded(async () => { await applySchedule(); render(); }), 60_000);
   setInterval(tickTimer, 1000);
   setInterval(scheduleReload, 5 * 60_000);
   // Coming back to the window (restored from minimized, switched back to on the phone) just
   // refreshes the data. The banner stays the way you left it; only opening the app resets it.
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleReload(); });
+  // Meeting notes too: realtime updates stop while a phone has the app in the background.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    scheduleReload();
+    scheduleNotesReload();
+    const last = state.granola.lastSync?.getTime() || 0;
+    if (!host.available && Date.now() - last > GRANOLA_RESUME_MS) requestGranolaSync();
+  });
+}
+
+/** Go to a tab (the caller renders). Leaving Settings without saving discards its edits and color preview. */
+function switchView(view) {
+  state.view = view;
+  state.expandedId = null;
+  if (settingsDirty) applyTheme(state.settings);
+  settingsGroup = null;
+  settingsDirty = false;
+  if (view === 'today') $('#add').elements.start.value = '';
+  if (view === 'calendar' && state.cal.selected) $('#add').elements.start.value = state.cal.selected > state.sched.today ? state.cal.selected : '';
 }
 
 function showSignIn(message) {
@@ -3069,13 +3256,7 @@ async function main() {
     b.addEventListener('click', () => {
       if (state.noteEdit && !leaveNoteEdit()) return; // unsaved edits: stay
       if (b.dataset.view === 'notes' && state.view === 'notes') state.noteOpen = null; // Notes again: back to the list
-      state.view = b.dataset.view;
-      state.expandedId = null;
-      if (settingsDirty) applyTheme(state.settings); // leaving Settings without saving discards the edits and preview
-      settingsGroup = null;
-      settingsDirty = false;
-      if (state.view === 'today') $('#add').elements.start.value = '';
-      if (state.view === 'calendar' && state.cal.selected) $('#add').elements.start.value = state.cal.selected > state.sched.today ? state.cal.selected : '';
+      switchView(b.dataset.view);
       render();
     });
   }
