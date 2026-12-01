@@ -49,6 +49,14 @@
           return ch;
         },
         removeChannel() {},
+        // Edge Functions: a test sets window.__functions[name] = async (body) => ({ data, error }).
+        functions: {
+          invoke: async (name, { body } = {}) => {
+            const fn = (window.__functions || {})[name];
+            if (!fn) return { data: null, error: Object.assign(new Error(`no fake for ${name}`), { name: 'FunctionsFetchError' }) };
+            return fn(body);
+          },
+        },
       };
     },
   };

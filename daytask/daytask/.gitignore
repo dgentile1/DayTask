@@ -5,3 +5,4 @@ desktop/obj/
 
 # Visual Studio working directory (machine-local, locked while VS is open)
 .vs/
+__pycache__/

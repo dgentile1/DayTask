@@ -4,6 +4,8 @@ Run: cd tests/e2e && npm i sortablejs@1.15.2 && pip install playwright && playwr
 import json, uuid, re, sys, os
 HERE = os.path.dirname(os.path.abspath(__file__))
 from playwright.sync_api import sync_playwright
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from settings_popups import settings_aware  # Settings fields live in popups
 
 WEB = os.path.join(HERE, '..', '..', 'web')
 db = {'tasks': [], 'user_settings': [], 'import_log': [], 'time_entries': []}
@@ -87,7 +89,7 @@ window.__hostMsgs = [];
 
 def open_page(browser, w, h, when, name, scheme='light', desktop_host=False, ctx=None):
     ctx = ctx or browser.new_context(viewport={'width': w, 'height': h}, timezone_id='America/Chicago', color_scheme=scheme)
-    pg = ctx.new_page()
+    pg = settings_aware(ctx.new_page())
     pg.clock.set_fixed_time(when)
     if desktop_host: pg.add_init_script(HOST_MOCK)
     pg.on('pageerror', lambda e: errors.append(f'{name}: {e}'))
@@ -133,6 +135,12 @@ def check(cond, msg):
     print(('PASS ' if cond else 'FAIL ') + msg)
     if not cond: check.failed = True
 check.failed = False
+
+def unfold(task):
+    """Tasks start with subtasks folded (only High / due-soon ones show); press the x/y pill to show them all."""
+    b = task.locator('.sub-toggle')
+    if b.count() and b.get_attribute('aria-expanded') == 'false' and b.is_enabled():
+        b.click(); task.page.wait_for_timeout(200)
 
 def row(title):
     return [r for r in db['tasks'] if r['title'] == title][0]
@@ -296,8 +304,14 @@ with sync_playwright() as p:
           f'subtasks added in order: {subs_of("Send AGS quote")}')
     desk.locator('li.task', has_text='Send AGS quote').locator('[data-act="collapse"]').click(); desk.wait_for_timeout(150)
     ags = desk.locator('li.task', has_text='Send AGS quote')
-    check(ags.locator('ul.subtasks li').count() == 3 and ags.locator('.sub-toggle').inner_text() == '0/3',
-          'subtasks listed under the task with 0/3 progress')
+    check(ags.locator('ul.subtasks li').count() == 0 and ags.locator('.sub-toggle').inner_text() == '0/3'
+          and ags.locator('.sub-toggle').get_attribute('data-more') == '+3' and ags.locator('.sub-toggle').get_attribute('aria-expanded') == 'false',
+          'folded by default: none are High or due soon, so the 0/3 pill says +3 tucked away')
+    check(ags.evaluate("e => getComputedStyle(e).backgroundColor") != desk.locator('li.task', has_text='Review Lyra').evaluate("e => getComputedStyle(e).backgroundColor"),
+          'a task with subtasks is tinted, a plain one is not')
+    unfold(ags)
+    check(ags.locator('ul.subtasks li').count() == 3 and ags.locator('.sub-toggle').get_attribute('data-more') is None,
+          'pressing the pill lists all 3 under the task')
     ags.locator('ul.subtasks li', has_text='Pull current pricing').locator('.sub-check').click(); desk.wait_for_timeout(300)
     check(('Pull current pricing', True) in subs_of('Send AGS quote') and ags.locator('.sub-toggle').inner_text() == '1/3',
           'checking a subtask from the list saves it and updates progress')
@@ -320,13 +334,16 @@ with sync_playwright() as p:
     ags = desk.locator('li.task', has_text='Send AGS quote')
     phone.wait_for_timeout(900)
     p_ags = phone.locator('li.task', has_text='Send AGS quote')
-    check(p_ags.locator('.sub-toggle').inner_text() == '1/3' and p_ags.locator('ul.subtasks li.done').count() == 1, 'subtasks sync to phone')
+    check(p_ags.locator('.sub-toggle').inner_text() == '1/3' and p_ags.locator('ul.subtasks').count() == 0, 'subtasks sync to phone (folded there too)')
+    unfold(p_ags)
+    check(p_ags.locator('ul.subtasks li.done').count() == 1, 'unfolding on the phone shows the checked one')
     ags.locator('.sub-toggle').click(); desk.wait_for_timeout(150)
     check(ags.locator('ul.subtasks').count() == 0 and ags.locator('.sub-toggle').get_attribute('aria-expanded') == 'false',
-          'progress pill folds the subtasks away')
+          'progress pill folds the subtasks away again')
+    ags.locator('.sub-toggle').click(); desk.wait_for_timeout(150)
     desk.reload(); desk.wait_for_selector('#band .day'); desk.wait_for_timeout(300)
     ags = desk.locator('li.task', has_text='Send AGS quote')
-    check(ags.locator('ul.subtasks').count() == 0, 'folded state remembered on this device')
+    check(ags.locator('ul.subtasks').count() == 0, 'reopening the app folds everything again')
     ags.locator('.sub-toggle').click(); desk.wait_for_timeout(150)
     check(ags.locator('ul.subtasks li').count() == 3, 'pill unfolds them again')
     # Edit: rename and remove in the editor.
@@ -369,6 +386,11 @@ with sync_playwright() as p:
     check('Next: Email Marcus the draft, due tomorrow' in ags_meta, f'undated task shows its next subtask deadline: {ags_meta!r}')
     sub_line = desk.locator('li.task', has_text='Send AGS quote').locator('ul.subtasks li', has_text='Email Marcus').inner_text()
     check('High' in sub_line and 'Due tomorrow' in sub_line, f'list shows subtask importance and due label: {sub_line!r}')
+    desk.reload(); desk.wait_for_selector('#band .day'); desk.wait_for_timeout(300)
+    ags = desk.locator('li.task', has_text='Send AGS quote')
+    folded_titles = ags.locator('ul.subtasks .sub-title').evaluate_all('els => els.map(e => e.textContent)')
+    check(folded_titles == ['Email Marcus the draft'] and ags.locator('.sub-toggle').get_attribute('data-more') == '+1',
+          f'folded: only the High / due-soon subtask shows, +1 tucked away: {folded_titles}')
     banner = desk.inner_text('.due-banner')
     check('Email Marcus the draft' in banner and 'in Send AGS quote' in banner and 'High' in banner,
           f'due-soon banner includes the subtask with its task: {banner!r}')
@@ -420,11 +442,13 @@ with sync_playwright() as p:
     rt().locator('li.sub-edit', has=desk.locator('input[value="Get emissions test"]')).locator('.sub-check').click(); desk.wait_for_timeout(450)
     check(sub_names() == ['Call DMV', 'Pay fee', 'File form', 'Get emissions test'], f'finished one drops to the bottom: {sub_names()}')
     rt().locator('[data-act="collapse"]').click(); desk.wait_for_timeout(200)
+    unfold(rt())
     inline = rt().locator('ul.subtasks .sub-title').evaluate_all('els => els.map(e => e.textContent)')
     check(inline == ['Call DMV', 'Pay fee', 'File form', 'Get emissions test'], f'list under the task follows your order: {inline}')
     rt().locator('ul.subtasks li', has_text='Get emissions test').locator('.sub-check').click(); desk.wait_for_timeout(450)
     check(sub_names() == ['Get emissions test', 'Call DMV', 'Pay fee', 'File form'], f'unchecking slots it back in by its date: {sub_names()}')
     phone.wait_for_timeout(1200)
+    unfold(phone.locator('li.task', has_text='Renew truck registration'))
     p_inline = phone.locator('li.task', has_text='Renew truck registration').locator('ul.subtasks .sub-title').evaluate_all('els => els.map(e => e.textContent)')
     check(p_inline == sub_names(), f'phone shows the same order: {p_inline}')
     phone.wait_for_timeout(900)
@@ -478,8 +502,9 @@ with sync_playwright() as p:
     default_band = band_rgb(desk)
     desk.click('.tabs [data-view="settings"]')
     pick(desk, 'work', '#ffe066')
-    last = desk.evaluate("[...document.querySelectorAll('#settings-form button, #settings-form input')].filter(e => e.type !== 'hidden').pop().textContent")
-    check(last == 'Save settings', f'Save settings is the last control in Settings: {last!r}')
+    lasts = desk.evaluate("""[...document.querySelectorAll('dialog.settings-dlg')].map((d) =>
+      [...d.querySelectorAll('button, input')].filter((e) => e.type !== 'hidden').pop().textContent)""")
+    check(lasts == ['Save', 'Save', 'Save', 'Save', 'Close'], f'every Settings popup ends with Save (Account: Close): {lasts!r}')
     desk.screenshot(path=os.path.join(HERE, 'settings.png'), full_page=True)
     check(band_rgb(desk) == 'rgb(255, 224, 102)' and band_text(desk) == 'rgb(17, 17, 17)',
           f'live preview: pale yellow band with dark text ({band_rgb(desk)}, {band_text(desk)})')
@@ -779,14 +804,14 @@ with sync_playwright() as p:
     tick(th, '2026-11-05T23:00:00Z')
     check('home' in th.get_attribute('#band', 'class') and th.locator('[data-act="extend-day"]').count() == 0,
           'not pressed: lists switch to Home and the button disappears')
-    # Settings: keep the button up longer than its lead time.
+    # Settings: keep the button up 10 minutes after work ends.
     th.click('.tabs [data-view="settings"]')
-    th.fill('input[name=extendVisibleMinutes]', '25'); th.fill('input[name=extendDefaultMinutes]', '45')
+    th.fill('input[name=extendAfterMinutes]', '10'); th.fill('input[name=extendDefaultMinutes]', '45')
     th.click('#settings-form button[type=submit]'); th.wait_for_timeout(500)
     check(th.locator('#workback-dialog[open]').count() == 1, 'a longer button window at 5:00 also counts as pushing the end out: asks')
     th.click('#workback-dialog [value="work"]'); th.wait_for_timeout(300)
     saved = db['user_settings'][0]['settings']
-    check((saved['extendPromptMinutes'], saved['extendVisibleMinutes'], saved['extendDefaultMinutes']) == (15, 25, 45), 'end-of-day settings saved')
+    check((saved['extendPromptMinutes'], saved['extendAfterMinutes'], saved['extendDefaultMinutes']) == (15, 10, 45), 'end-of-day settings saved')
     check('appears at 4:45 PM and Home goes on top at 5:10 PM' in th.inner_text('#settings-form'), 'Settings explains the timing')
     th.click('.tabs [data-view="today"]'); tick(th, '2026-11-05T23:05:00Z')  # 17:05
     check('work' in th.get_attribute('#band', 'class') and 'Work hours ended 5:00 PM. Home at 5:10 PM' in band_text(th)
@@ -973,6 +998,7 @@ with sync_playwright() as p:
           and all(not wed_cb.nth(i).is_enabled() and not wed_cb.nth(i).is_checked() for i in range(wed_cb.count())),
           'another day: listed, unchecked, checkboxes disabled')
     rp = ph.locator('ul[data-list="daily-cal-work"] li.task', has_text='Review PRs')
+    unfold(rp)
     check(rp.locator('.sub-toggle').inner_text() == '0/1' and not rp.locator('.sub-check').first.is_checked()
           and not rp.locator('.sub-check').first.is_enabled(), "another day: today's subtask ticks don't show there")
     ph.click('[data-date="2026-11-07"]'); ph.wait_for_timeout(200)
@@ -1094,6 +1120,7 @@ with sync_playwright() as p:
     st = [x for x in row('Send AGS quote')['subtasks'] if x['title'] == sub_name][0]
     check(st['status'] == 'Draft sent', f'subtask status saved: {st}')
     li('Send AGS quote').locator('[data-act="collapse"]').click(); sp.wait_for_timeout(200)
+    unfold(li('Send AGS quote'))
     sub_li = li('Send AGS quote').locator('ul.subtasks li', has_text=sub_name)
     s_t, s_p = boxes(sp, sub_li.locator('.sub-title'), sub_li.locator('.status-pill'))
     check(sub_li.locator('.status-pill').inner_text() == 'Draft sent' and s_p['x'] > s_t['x'] + s_t['width'] - 1, 'subtask pill to the right of its name')
@@ -1235,6 +1262,7 @@ with sync_playwright() as p:
     for nm in ['Gather receipts', 'Fill form']:
         nb.fill(nm); nb.press('Enter'); tm.wait_for_timeout(300)
     tli(B).locator('[data-act="collapse"]').click(); tm.wait_for_timeout(200)
+    unfold(tli(B))
     def sbtn(name): return tli(B).locator('ul.subtasks li', has_text=name).locator('.timer-btn')
     check(sbtn('Gather receipts').count() == 1 and sbtn('Fill form').count() == 1, 'each subtask has its own start button')
     tm.clock.set_fixed_time('2026-11-03T17:05:00Z')
@@ -1311,7 +1339,7 @@ with sync_playwright() as p:
     no_overflow(tm, 'several timers')
 
     # Stops by itself at the end of work hours (work hours reset to 8:00-5:00, button 15/15, as earlier tests changed them).
-    db['user_settings'][0]['settings'].update(workEnd='17:00', extendPromptMinutes=15, extendVisibleMinutes=15, workExtension=None)
+    db['user_settings'][0]['settings'].update(workEnd='17:00', extendPromptMinutes=15, extendAfterMinutes=0, workExtension=None)
     state['version'] += 1
     tm.evaluate("document.dispatchEvent(new Event('visibilitychange'))"); tm.wait_for_timeout(1000)
     tm.clock.set_fixed_time('2026-11-03T22:50:00Z')  # 16:50
@@ -1385,6 +1413,7 @@ with sync_playwright() as p:
     sb = ed.locator('[data-sub-new]'); sb.fill('Pick columns'); sb.press('Enter'); ap.wait_for_timeout(300)
     ed = ap.locator('ul[data-list="app"] li.task').first
     ed.locator('[data-act="collapse"]').click(); ap.wait_for_timeout(200)
+    unfold(ap.locator('ul[data-list="app"] li.task').first)
     check(ap.locator('ul[data-list="app"] li.task').first.locator('ul.subtasks li').count() == 1
           and ap.locator('ul[data-list="app"] li.task').first.locator('ul.subtasks .timer-btn').count() == 0, 'subtasks work; no subtask timers either')
     # Drag within App: up onto the top edge of a long-named task (its row must not grow while hovered).

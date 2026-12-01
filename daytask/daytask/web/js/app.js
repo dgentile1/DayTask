@@ -3,14 +3,17 @@ import * as sync from './data/sync.js';   // all task/settings reads and writes 
 import {
   normalizeSettings, scheduleState, buildTodayView, listSiblings, dueStatus, dueSoonItems, tasksForDay, dailyForDay, carryInfo, dragGroup, isAppTask, contextLabel, extendWorkDay, endWorkDayNow, extensionKeepsWorkOnTop, applyWorkHoursChange, workComesBack, collapsedAfterFlip,
   initialSortKey, sortKeyBetween, renormalizeKeys, bySortKey, resolveTimeZone, MAX_STATUS_LIST,
+  subtasksToShow, allContexts, listHasTimers, listHasDaily, findCategory, newCategoryId, nextCategoryColor, MAX_CATEGORIES, MAX_CATEGORY_NAME,
+  dayOffInfo, isWorkDate, holidayRule, holidayDate, US_HOLIDAYS,
 } from './core/schedule.js';
 import { addDays, monthGrid, formatDay, formatClock } from './core/dates.js';
 import {
   addSubtask, setSubtaskDone, setSubtaskArchived, archiveDoneSubtasks, renameSubtask, removeSubtask, reorderSubtasks, subtaskProgress, updateSubtask, nextDueSubtask, taskAsSubtasks, mergeNotes, sortSubtasks, subtaskGroup, cleanStatus, statusSuggestions, statusMenuGroups, COMMON_STATUSES, MAX_STATUS_LENGTH,
 } from './core/subtasks.js';
 import { runGranolaImport } from './integrations/granola/importer.js';
-import { parseMcpMeetings, planGranolaSave, latestGranolaUpdate, shownSummary, editToStore, filterNotes, categoryCounts, groupNotesByMonth, MAX_CATEGORIES, MAX_CATEGORY_LENGTH } from './integrations/granola/notes.js';
+import { parseMcpMeetings, planGranolaSave, latestGranolaUpdate, shownSummary, editToStore, filterNotes, categoryCounts, groupNotesByMonth, MAX_CATEGORIES as MAX_NOTE_CATEGORIES, MAX_CATEGORY_LENGTH as MAX_NOTE_CATEGORY_LENGTH } from './integrations/granola/notes.js';
 import { renderMarkdown } from './core/markdown.js';
+import { runSkylightImport } from './integrations/skylight/importer.js';
 import { host } from './host.js';
 import { WEB_VERSION } from './version.js';
 import { applyTheme, applyCachedTheme, activeTheme, onThemeChange } from './theme.js';
@@ -56,6 +59,9 @@ const state = {
   noteEdit: null,       // { id, text, start } while a note's enhanced notes are being edited
   noteShowOriginal: false, // an edited note is showing Granola's version
   granola: { connected: false, plan: null, syncing: false, done: 0, total: 0, added: 0, lastSync: null, error: null, limited: false }, // desktop shell's Granola sync
+  skylightBusy: false,
+  skylightResult: null, // { added, skipped, warnings, people, lists } from the last Skylight pull
+  skylightError: null,  // last Skylight pull's error, shown in a red box above the due-soon list until closed
 };
 let dragging = false;
 let pointerHeld = false; // finger/mouse down on a drag handle: don't redraw the list under it
@@ -68,21 +74,20 @@ const showSubStatus = (t, s) => !!s.status || statusOpen.has(`sub:${t.id}:${s.id
 
 const archivedOpen = new Set(); // task ids showing their archived subtasks in the editor
 
-// Which tasks have their subtasks folded away. Per device, kept across launches.
-const FOLDED_KEY = 'daytask.foldedSubtasks';
-const folded = new Set((() => { try { return JSON.parse(localStorage.getItem(FOLDED_KEY) || '[]'); } catch { return []; } })());
-function setFolded(id, isFolded) {
-  if (isFolded) folded.add(id); else folded.delete(id);
-  try { localStorage.setItem(FOLDED_KEY, JSON.stringify([...folded])); } catch { /* storage unavailable */ }
-}
+// Tasks whose subtasks are all showing. Every task starts folded each time the app opens:
+// only High priority and due-soon/overdue subtasks show until you press its x/y pill.
+// Kept in memory only, so closing and reopening the app folds everything again.
+const subsOpen = new Set();
+try { localStorage.removeItem('daytask.foldedSubtasks'); } catch { /* the old per-device fold list isn't used any more */ }
 // Which Today sections (work / home / app) are collapsed, and the mode they were last set for,
 // so a flip that happened while the app was closed is still applied on the next launch. Per device.
 const SECTIONS_KEY = 'daytask.collapsedSections';
-const COLLAPSIBLE = ['work', 'home', 'app'];
+const COLLAPSIBLE = ['work', 'home', 'app', 'skylight']; // 'skylight': the Skylight block inside Home
+const isCollapsibleKey = (k) => COLLAPSIBLE.includes(k) || /^c-[a-z0-9]{4,16}$/.test(k); // plus your own lists
 const sectionState = (() => {
   try {
     const raw = JSON.parse(localStorage.getItem(SECTIONS_KEY) || '{}');
-    return { collapsed: new Set((raw.collapsed || []).filter((k) => COLLAPSIBLE.includes(k))), mode: raw.mode || null };
+    return { collapsed: new Set((raw.collapsed || []).filter(isCollapsibleKey)), mode: raw.mode || null };
   } catch { return { collapsed: new Set(), mode: null }; }
 })();
 function saveSections() {
@@ -104,6 +109,9 @@ let renderPending = false;
 let unsubscribe = null;
 
 const $ = (sel, root = document) => root.querySelector(sel);
+const cats = () => state.settings.categories;                       // your own lists (Settings > Lists)
+const ctxName = (c) => contextLabel(c, cats());                    // a list's name (user-typed for your own lists: escape it)
+const knownCtx = (c) => allContexts(cats()).includes(c);           // false for a list deleted on another device
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const find = (id) => state.tasks.find((t) => t.id === id);
 
@@ -113,6 +121,10 @@ function toast(msg, action) {
   const el = $('#toast');
   el.innerHTML = esc(msg) + (action ? ` <button type="button">${esc(action.label)}</button>` : '');
   if (action) el.querySelector('button').onclick = () => { el.classList.remove('show'); action.run(); };
+  // A popover sits in the browser's top layer, so the message shows in front of an open popup too.
+  if (typeof el.showPopover === 'function') {
+    try { if (el.matches(':popover-open')) el.hidePopover(); el.showPopover(); } catch { /* not supported */ }
+  }
   el.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), action ? 6000 : 3500);
@@ -201,6 +213,15 @@ function maybeSendDailyReminder() {
   host.notify(`${list.length} item${list.length === 1 ? '' : 's'} due soon`, lines.join('\n'));
 }
 
+function skylightErrorHtml() {
+  if (!state.skylightError) return '';
+  return `
+  <div class="sky-error" role="alert">
+    <span><strong>Skylight pull failed.</strong> ${esc(state.skylightError)}</span>
+    <button class="link" data-act="skylight-error-close" aria-label="Close" title="Close">×</button>
+  </div>`;
+}
+
 function dueBannerHtml() {
   const today = state.sched.today;
   const list = dueSoonItems(state.tasks, today, state.settings.dueSoonDays);
@@ -250,9 +271,9 @@ async function addTask(fields) {
 async function patchTask(id, patch) {
   const t = find(id);
   if (!t) return;
-  if (patch.context === 'app' && t.context !== 'app') {
-    if (t.repeat) patch.repeat = null;                    // App tasks don't repeat
-    await stopTimerIfFor(id);                             // ...or have timers
+  if ('context' in patch && patch.context !== t.context && patch.context) {
+    if (t.repeat && !listHasDaily(patch.context, cats())) patch.repeat = null; // App (and lists without Daily) don't repeat
+    if (!listHasTimers(patch.context, cats())) await stopTimerIfFor(id);       // ...or have timers
   }
   if ('context' in patch && patch.context !== t.context) {
     // Moving to the other list: place it there by due date, like a new task.
@@ -480,6 +501,8 @@ async function removeTask(id) {
     run: () => guarded(async () => {
       const { id: _old, updatedAt, ...rest } = t;
       const saved = await db.insertTask(rest);
+      // An imported task's record follows the restored copy, so the next pull doesn't add it again.
+      if (t.sourceRef && t.source !== 'manual') db.logImport(t.sourceRef, saved.id);
       state.tasks.push(saved);
       render();
     }),
@@ -514,7 +537,9 @@ document.addEventListener('change', (e) => {
 document.addEventListener('input', (e) => {
   if (e.target.matches('#band [data-ext-custom]')) state.extCustom = e.target.value;
 });
-document.addEventListener('pointerdown', (e) => { if (e.target.closest('.drag, .sub-drag')) pointerHeld = true; }, true);
+// Also while a button is pressed: leaving a box you were typing in (say, a subtask's name) saves
+// it and redraws, and a redraw between press and release swallowed the click (Close needed two).
+document.addEventListener('pointerdown', (e) => { if (e.target.closest('.drag, .sub-drag, button')) pointerHeld = true; }, true);
 for (const type of ['pointerup', 'pointercancel']) {
   document.addEventListener(type, () => {
     if (!pointerHeld) return;
@@ -710,6 +735,7 @@ function renderBand() {
   else if (s.isWorkTime && s.extended) modeText = `Work hours until ${formatClock(s.workEnd)} (extended)`;
   else if (s.isWorkTime) modeText = `Work hours until ${formatClock(s.workEnd)}`;
   else if (s.beforeWork) modeText = `Before work, starts ${formatClock(set.workStart)}`;
+  else if (s.dayOff) modeText = `Day off${s.dayOff.name ? ` (${s.dayOff.name})` : ''}. Work list is back ${s.workDate === addDays(s.today, 1) ? 'tomorrow' : formatDay(s.workDate, { weekday: 'long', month: 'short', day: 'numeric' })}`;
   else modeText = `After hours. Work list is back ${s.workDate === addDays(s.today, 1) ? 'tomorrow' : formatDay(s.workDate, { weekday: 'long' })}`;
   const band = $('#band');
   band.className = `band ${s.mode}`;
@@ -753,11 +779,18 @@ function syncPill() {
 function renderAddForm() {
   const form = $('#add');
   form.hidden = !(state.view === 'today' || state.view === 'calendar');
-  if (!state.addCtx) state.addCtx = state.sched.mode;
+  if (!state.addCtx || !knownCtx(state.addCtx)) state.addCtx = state.sched.mode;
+  // Work, Home, your own lists, App. Only redrawn when the lists change, so focus isn't lost.
+  const seg = form.querySelector('.add-ctx');
+  const sig = JSON.stringify(cats().map((c) => [c.id, c.name]));
+  if (seg.dataset.sig !== sig) {
+    seg.dataset.sig = sig;
+    seg.innerHTML = allContexts(cats()).map((c) => `<button type="button" data-ctx="${esc(c)}"${c === 'app' ? ' title="Ideas and updates for this app"' : ''}>${esc(ctxName(c))}</button>`).join('');
+  }
   for (const b of form.querySelectorAll('[data-ctx]')) b.setAttribute('aria-pressed', String(b.dataset.ctx === state.addCtx));
   form.querySelector('[data-prio]').setAttribute('aria-pressed', String(state.addPrio === 'high'));
-  if (state.addCtx === 'app') state.addDaily = false; // App tasks don't repeat
-  form.querySelector('[data-daily]').hidden = state.addCtx === 'app';
+  if (!listHasDaily(state.addCtx, cats())) state.addDaily = false; // App (and lists without Daily) don't repeat
+  form.querySelector('[data-daily]').hidden = !listHasDaily(state.addCtx, cats());
   form.querySelector('[data-daily]').setAttribute('aria-pressed', String(!!state.addDaily));
   form.querySelector('[data-status-toggle]').setAttribute('aria-pressed', String(!!state.addStatus));
   form.elements.status.hidden = !state.addStatus;
@@ -822,19 +855,20 @@ function wireAddForm() {
 }
 
 // ---------------------------------------------------------------- task rows
-function taskRow(t, { drag = true, showDate = false, showContext = false, grouped = false, dailyDay = null } = {}) {
+function taskRow(t, { drag = true, showDate = false, showContext = false, grouped = false, dailyDay = null, skylight = false } = {}) {
   const daily = isDaily(t);
   // On the Calendar, a daily task on a day other than today can't be checked off from there.
   const otherDay = daily && dailyDay && dailyDay !== state.sched.today;
   const dailyDone = daily && !otherDay && dailyDoneToday(t, state.sched.today);
   const carry = carryInfo(t, state.sched);
-  const ctx = t.context ? `ctx-${t.context}` : 'ctx-none';
+  const ctx = t.context && knownCtx(t.context) ? `ctx-${t.context}` : 'ctx-none';
+  const timers = listHasTimers(t.context, cats());
   const meta = [];
   if (carry.carried) meta.push('<span class="carried">Carried over</span>');
   if (daily && t.repeat.days === 'work') meta.push('<span class="daily-days">Work days</span>');
   if (!t.completedAt && t.startDate && t.startDate > state.sched.today) meta.push(`<span class="starts">Starts ${esc(formatDay(t.startDate))}</span>`);
   if (t.priority === 'high') meta.push('<span class="flag">High</span>');
-  if (showContext && t.context) meta.push(`<span class="ctx-${t.context}">${contextLabel(t.context)}</span>`);
+  if (showContext && t.context) meta.push(`<span class="ctx-${esc(t.context)}">${esc(ctxName(t.context))}</span>`);
   if (t.completedAt) { if (showDate && t.dueDate) meta.push(`<span>Due ${esc(formatDay(t.dueDate))}</span>`); }
   else if (!grouped && !daily) { const d = dueLabel(t); if (d) meta.push(`<span class="${d.cls}">${esc(d.text)}</span>`); }
   if (!t.completedAt && !t.dueDate && state.expandedId !== t.id) {
@@ -845,15 +879,19 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
     }
   }
   if (t.source === 'granola') meta.push('<span class="src">Granola</span>');
+  if (t.source === 'skylight') meta.push('<span class="src">Skylight</span>');
   if (t.note && state.expandedId !== t.id) meta.push('<span>Note</span>');
   const open = state.expandedId === t.id;
   const subs = daily ? dailySubtasks(t, otherDay ? dailyDay : state.sched.today) : (t.subtasks || []); // fresh on other days
   const prog = subtaskProgress(subs);
-  const shown = subs.filter((s) => !s.archived); // archived ones are kept, just not listed
-  const isFolded = folded.has(t.id);
-  const showSubs = shown.length && !open && !t.completedAt && !dailyDone && !isFolded;
+  const live = subs.filter((s) => !s.archived); // archived ones are kept, just not listed
+  // Folded (the default): only High priority and due-soon or overdue subtasks show. The pill unfolds the rest.
+  const unfolded = subsOpen.has(t.id);
+  const shown = subtasksToShow(subs, { expanded: unfolded, today: state.sched.today, dueSoonDays: state.settings.dueSoonDays });
+  const hiddenCount = live.length - shown.length;
+  const showSubs = shown.length && !open && !t.completedAt && !dailyDone;
   return `
-  <li class="task ${ctx}${t.completedAt ? ' done' : ''}${daily ? ' is-daily' : ''}${dailyDone ? ' daily-done' : ''}${drag ? '' : ' no-drag'}${carry.carried ? ' is-carried' : ''}" data-id="${esc(t.id)}" data-group="${esc(daily ? 'daily' : dragGroup(t, state.sched))}">
+  <li class="task ${ctx}${live.length ? ' has-subs' : ''}${t.completedAt ? ' done' : ''}${daily ? ' is-daily' : ''}${dailyDone ? ' daily-done' : ''}${drag ? '' : ' no-drag'}${carry.carried && !skylight ? ' is-carried' : ''}" data-id="${esc(t.id)}" data-group="${esc(daily ? 'daily' : skylight ? 'skylight' : dragGroup(t, state.sched))}">
     <div class="row">
       ${drag ? '<span class="drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span>' : ''}
       <input type="checkbox" class="check" data-act="done" ${t.completedAt || dailyDone ? 'checked' : ''}${otherDay ? ' disabled title="Daily tasks are checked off on the day"' : ''} aria-label="Mark ${esc(t.title)} done${daily ? ' for today' : ''}">
@@ -861,10 +899,12 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
         <span class="t">${esc(t.title)}</span>
         ${meta.length ? `<span class="meta">${meta.join('')}</span>` : ''}
       </button>
-      ${!t.completedAt && !dailyDone && !otherDay && !isAppTask(t) ? timerButton(t) : ''}
+      ${!t.completedAt && !dailyDone && !otherDay && timers ? timerButton(t) : ''}
       ${t.status ? `<button class="status-pill" data-act="edit-status" title="Status: ${esc(t.status)} (tap to change)">${esc(t.status)}</button>` : ''}
       ${prog.total ? `<button class="sub-toggle${prog.allDone ? ' all-done' : ''}" data-act="toggle-subs"
-        aria-expanded="${!isFolded}" aria-label="${prog.done} of ${prog.total} subtasks done, ${isFolded ? 'show' : 'hide'} subtasks"
+        ${!open && !t.completedAt && !dailyDone && !unfolded && hiddenCount ? `data-more="+${hiddenCount}"` : ''}
+        aria-expanded="${unfolded}" aria-label="${prog.done} of ${prog.total} subtasks done, ${unfolded ? 'show only important subtasks' : 'show all subtasks'}"
+        title="${unfolded ? 'Show only High priority and due-soon subtasks' : 'Show all subtasks'}"
         ${open || t.completedAt || dailyDone ? 'disabled' : ''}>${prog.done}/${prog.total}</button>` : ''}
     </div>
     ${showSubs ? `<ul class="subtasks">${shown.map((s) => `
@@ -872,16 +912,14 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
         <input type="checkbox" class="sub-check" data-act="sub-done" ${s.done ? 'checked' : ''}${otherDay ? ' disabled' : ''} aria-label="Mark ${esc(s.title)} done">
         <button class="sub-title-btn" data-act="sub-rename" title="Change this name">
           <span class="sub-body"><span class="sub-title">${esc(s.title)}</span>${subMeta(s)}</span></button>
-        ${!s.done && !otherDay && !t.completedAt && !isAppTask(t) ? timerButton(t, s) : ''}
+        ${!s.done && !otherDay && !t.completedAt && timers ? timerButton(t, s) : ''}
         ${s.done && !otherDay && !t.completedAt ? `<button class="sub-archive" data-act="sub-archive"
           title="Archive: take it off the list, keep the record" aria-label="Archive subtask ${esc(s.title)}">Archive</button>` : ''}
         ${s.status ? `<button class="status-pill sub-status" data-act="edit-sub-status" title="Status: ${esc(s.status)} (tap to change)">${esc(s.status)}</button>` : ''}
       </li>`).join('')}</ul>` : ''}
-    ${!t.context && !t.completedAt ? `
+    ${(!t.context || !knownCtx(t.context)) && !t.completedAt ? `
       <div class="classify">Which list?
-        <button data-act="classify" data-val="work">Work</button>
-        <button data-act="classify" data-val="home">Home</button>
-        <button data-act="classify" data-val="app">App</button>
+        ${allContexts(cats()).map((c) => `<button data-act="classify" data-val="${esc(c)}">${esc(ctxName(c))}</button>`).join('')}
       </div>` : ''}
     ${open ? editor(t) : ''}
   </li>`;
@@ -913,7 +951,7 @@ function editor(t) {
       </div>
       <label>Note<textarea data-field="note" rows="3" placeholder="Context, links, who asked">${esc(t.note)}</textarea></label>
       <div class="line">
-        ${isAppTask(t) ? '' : `<label>Repeats<select data-repeat>
+        ${!listHasDaily(t.context, cats()) && !isDaily(t) ? '' : `<label>Repeats<select data-repeat>
           <option value=""${!isDaily(t) ? ' selected' : ''}>Doesn't repeat</option>
           <option value="all"${isDaily(t) && t.repeat.days === 'all' ? ' selected' : ''}>Every day (Daily)</option>
           <option value="work"${isDaily(t) && t.repeat.days === 'work' ? ' selected' : ''}>Work days only (Daily)</option>
@@ -921,9 +959,7 @@ function editor(t) {
         ${isDaily(t) ? '' : `<label>Starts (optional)<input type="date" data-field="startDate" value="${esc(t.startDate || '')}" title="The day it joins your Tasks list"></label>
         <label>Due (optional)<input type="date" data-field="dueDate" value="${esc(t.dueDate || '')}"></label>`}
         <div class="seg" role="group" aria-label="List">
-          <button data-act="ctx" data-val="work" ${pressed(t.context, 'work')}>Work</button>
-          <button data-act="ctx" data-val="home" ${pressed(t.context, 'home')}>Home</button>
-          <button data-act="ctx" data-val="app" ${pressed(t.context, 'app')}>App</button>
+          ${allContexts(cats()).map((c) => `<button data-act="ctx" data-val="${esc(c)}" ${pressed(t.context, c)}>${esc(ctxName(c))}</button>`).join('')}
         </div>
         <div class="seg" role="group" aria-label="Priority">
           <button data-act="prio" data-val="normal" ${pressed(t.priority, 'normal')}>Normal</button>
@@ -976,8 +1012,8 @@ function editor(t) {
     </div>`;
 }
 
-function section(key, title, tasks, { secondary = false, emptyText = null, sortable = true, daily = [], dailyDone = 0, dailyDay = null, collapsible = false } = {}) {
-  if (!tasks.length && !daily.length && !emptyText) return '';
+function section(key, title, tasks, { secondary = false, emptyText = null, sortable = true, daily = [], dailyDone = 0, dailyDay = null, collapsible = false, skylight = [] } = {}) {
+  if (!tasks.length && !daily.length && !skylight.length && !emptyText) return '';
   // Daily tasks: their own block at the top of the list, only once there's at least one.
   const dailyBlock = daily.length ? `
     <div class="daily-block">
@@ -985,31 +1021,42 @@ function section(key, title, tasks, { secondary = false, emptyText = null, sorta
         ? `${dailyDone} of ${daily.length} done today` : `${daily.length} daily`}</span></h3>
       <ul class="tasks sortable daily-list" data-list="daily-${key}">${daily.map((t) => taskRow(t, { drag: true, dailyDay })).join('')}</ul>
     </div>` : '';
+  // Skylight tasks (Home): their own block right after Daily, reordered among themselves.
+  // It folds up on its own (remembered on this device, the same on Tasks and the Calendar).
+  const skyFolded = sectionState.collapsed.has('skylight');
+  const skyBlock = skylight.length ? `
+    <div class="sky-block${skyFolded ? ' collapsed' : ''}">
+      <h3 class="sky-head"><button class="section-toggle" data-act="toggle-section" data-section="skylight" aria-expanded="${!skyFolded}" aria-controls="sky-list-${esc(key)}">
+        <span class="chev" aria-hidden="true">▾</span><span>Skylight</span> <span class="count">${skylight.length}</span></button></h3>
+      <ul class="tasks sortable sky-list" id="sky-list-${esc(key)}" data-list="skylight-${key}"${skyFolded ? ' hidden' : ''}>${skylight.map((t) => taskRow(t, { drag: true, skylight: true })).join('')}</ul>
+    </div>` : '';
+  const blocks = dailyBlock + skyBlock;
+  const hasBlocks = daily.length || skylight.length;
   // Today's Work, Home and App lists fold up under their heading; the count stays visible.
   if (collapsible) {
     const isCollapsed = sectionState.collapsed.has(key);
-    const count = tasks.length + daily.length;
+    const count = tasks.length + daily.length + skylight.length;
     const head = `<h2><button class="section-toggle" data-act="toggle-section" data-section="${esc(key)}" aria-expanded="${!isCollapsed}" aria-controls="section-${esc(key)}">
-      <span class="chev" aria-hidden="true">▾</span><span class="section-title">${esc(title)}</span> <span class="count">${count || ''}</span></button></h2>`;
+      <span class="chev" aria-hidden="true">▾</span><span class="section-title${/^c-/.test(key) ? ` ctx-${esc(key)}` : ''}">${esc(title)}</span> <span class="count">${count || ''}</span></button></h2>`;
     if (isCollapsed) return `<section class="section collapsed${secondary ? ' secondary' : ''}">${head}<div id="section-${esc(key)}" hidden></div></section>`;
     return `
   <section class="section${secondary ? ' secondary' : ''}">
     ${head}
     <div id="section-${esc(key)}">
-    ${dailyBlock}
+    ${blocks}
     ${tasks.length
       ? `<ul class="tasks${sortable ? ' sortable' : ''}" data-list="${key}">${tasks.map((t) => taskRow(t, { drag: sortable })).join('')}</ul>`
-      : daily.length ? '' : `<p class="empty">${esc(emptyText)}</p>`}
+      : hasBlocks ? '' : `<p class="empty">${esc(emptyText)}</p>`}
     </div>
   </section>`;
   }
   return `
   <section class="section${secondary ? ' secondary' : ''}">
     <h2>${esc(title)} <span class="count">${tasks.length || ''}</span></h2>
-    ${dailyBlock}
+    ${blocks}
     ${tasks.length
       ? `<ul class="tasks${sortable ? ' sortable' : ''}" data-list="${key}">${tasks.map((t) => taskRow(t, { drag: sortable })).join('')}</ul>`
-      : daily.length ? '' : `<p class="empty">${esc(emptyText)}</p>`}
+      : hasBlocks ? '' : `<p class="empty">${esc(emptyText)}</p>`}
   </section>`;
 }
 
@@ -1024,14 +1071,15 @@ function renderView() {
   else if (state.view === 'import') view.innerHTML = importHtml();
   else if (state.view === 'time') view.innerHTML = timeHtml();
   else if (state.view === 'notes') view.innerHTML = state.noteOpen ? noteDetailHtml() : notesHtml();
-  else view.innerHTML = settingsHtml();
+  else { view.innerHTML = settingsHtml(); showSettingsDialog(); }
   initSortables(view);
   initSubtaskSortables(view);
 }
 
 function todayHtml() {
-  const v = buildTodayView(state.tasks, state.sched);
-  const parts = [dueBannerHtml()];
+  const v = buildTodayView(state.tasks, state.sched, { categories: cats() });
+  const parts = [skylightErrorHtml(), dueBannerHtml()];
+  if (state.sched.dayOff) parts.push(`<p class="day-off-note">Day off${state.sched.dayOff.name ? `: ${esc(state.sched.dayOff.name)}` : ''}. Home stays on top today.</p>`);
   if (v.startsLater.length) {
     const first = v.startsLater[0];
     parts.push(`<p class="hint starts-later">${v.startsLater.length === 1
@@ -1045,10 +1093,15 @@ function todayHtml() {
   for (const key of v.order) {
     const primary = key === state.sched.mode;
     const list = v[key];
-    const label = contextLabel(key);
+    const label = ctxName(key);
     if (key === 'app') { parts.push(section('app', 'App', list, { secondary: true, collapsible: true })); continue; } // shown once it has tasks
+    if (findCategory(key, cats())) { // your own lists: shown once they have tasks, below Work and Home
+      const daily = v.dailyFor(key);
+      parts.push(section(key, label, list, { secondary: true, collapsible: true, daily, dailyDone: v.dailyDone(daily) }));
+      continue;
+    }
     const daily = key === 'work' ? v.dailyWork : v.dailyHome;
-    const opts = { daily, dailyDone: v.dailyDone(daily), collapsible: true };
+    const opts = { daily, dailyDone: v.dailyDone(daily), collapsible: true, skylight: key === 'home' ? v.skylightHome : [] };
     if (primary) parts.push(section(key, label, list, { ...opts, emptyText: key === 'work' ? 'No work tasks left today.' : 'Nothing on the home list.' }));
     // "for the next work day" only once today's work is over (or on a day off), not before work starts.
     else parts.push(section(key, key === 'work' && (state.sched.workDayOver || !state.sched.isWorkday) ? 'Work, for the next work day' : label, list, { ...opts, secondary: true }));
@@ -1074,11 +1127,14 @@ function calendarHtml() {
   const previewDay = state.sched.workDate > state.sched.today ? state.sched.workDate : null;
   const grid = monthGrid(c.year, c.month0).flat();
   const counts = {};
-  const dailyOpts = { timeZone: dayOpts.timeZone, workDays: state.settings.workDays };
+  const dailyOpts = { timeZone: dayOpts.timeZone, workDays: state.settings.workDays, settings: state.settings };
   for (const d of grid) {
-    const k = { w: 0, h: 0, a: 0, d: dailyForDay(state.tasks, d, dailyOpts).length };
-    for (const t of tasksForDay(state.tasks, d, dayOpts)) { if (t.context === 'home') k.h++; else if (t.context === 'app') k.a++; else k.w++; }
-    if (k.w || k.h || k.a || k.d) counts[d] = k;
+    const k = { w: 0, h: 0, a: 0, c: {}, n: 0, d: dailyForDay(state.tasks, d, dailyOpts).length };
+    for (const t of tasksForDay(state.tasks, d, dayOpts)) {
+      if (t.context === 'home') k.h++; else if (t.context === 'app') k.a++;
+      else if (findCategory(t.context, cats())) { k.c[t.context] = (k.c[t.context] || 0) + 1; k.n++; } else k.w++;
+    }
+    if (k.w || k.h || k.a || k.n || k.d) counts[d] = k;
   }
   const monthLabel = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' })
     .format(new Date(c.year, c.month0, 1));
@@ -1086,25 +1142,28 @@ function calendarHtml() {
   const days = grid.map((d) => {
     const n = counts[d];
     // One Daily dot (not one per daily task) so dated tasks stay easy to spot.
-    const dots = n ? `${n.d ? '<i class="dly"></i>' : ''}${'<i class="w"></i>'.repeat(Math.min(n.w, 3))}${'<i class="h"></i>'.repeat(Math.min(n.h, 3))}${'<i class="ap"></i>'.repeat(Math.min(n.a, 2))}` : '';
+    const dots = n ? `${n.d ? '<i class="dly"></i>' : ''}${'<i class="w"></i>'.repeat(Math.min(n.w, 3))}${'<i class="h"></i>'.repeat(Math.min(n.h, 3))}${Object.keys(n.c).map((id) => `<i class="ctx-${esc(id)}"></i>`).join('')}${'<i class="ap"></i>'.repeat(Math.min(n.a, 2))}` : '';
     const inMonth = Number(d.slice(5, 7)) === c.month0 + 1;
-    const total = n ? n.w + n.h + n.a + n.d : 0;
-    return `<button class="cal-day${inMonth ? '' : ' out'}${d === state.sched.today ? ' today' : ''}" data-act="pick-day" data-date="${d}"
-      aria-pressed="${d === c.selected}" aria-label="${esc(formatDay(d, { weekday: 'long', month: 'long', day: 'numeric' }))}, ${total} open">
+    const total = n ? n.w + n.h + n.a + n.n + n.d : 0;
+    const off = dayOffInfo(d, state.settings);
+    return `<button class="cal-day${inMonth ? '' : ' out'}${d === state.sched.today ? ' today' : ''}${off ? ' off' : ''}" data-act="pick-day" data-date="${d}"
+      aria-pressed="${d === c.selected}" aria-label="${esc(formatDay(d, { weekday: 'long', month: 'long', day: 'numeric' }))}${off ? `, day off${off.name ? ` (${esc(off.name)})` : ''}` : ''}, ${total} open"${off ? ` title="Day off${off.name ? `: ${esc(off.name)}` : ''}"` : ''}>
       <span>${Number(d.slice(8))}</span><span class="dots">${dots}</span></button>`;
   }).join('');
   // Same lists and order as the Tasks page: Needs sorting, then Work/Home by work hours, each in your order.
-  const v = buildTodayView(tasksForDay(state.tasks, c.selected, dayOpts), state.sched, { includeNotStarted: true });
+  const v = buildTodayView(tasksForDay(state.tasks, c.selected, dayOpts), state.sched, { includeNotStarted: true, categories: cats() });
   const dayDaily = dailyForDay(state.tasks, c.selected, dailyOpts);
   const isToday = c.selected === state.sched.today;
-  const total = v.unsorted.length + v.work.length + v.home.length + dayDaily.length;
+  const total = v.order.reduce((sum, key) => sum + v[key].length, v.unsorted.length) + dayDaily.length + v.skylightHome.length;
   const lists = [section('cal-none', 'Needs sorting', v.unsorted)];
+  const dailyKey = (t) => (knownCtx(t.context) && t.context !== 'app' ? t.context : 'home'); // a daily task's list on the Calendar
   for (const key of v.order) {
-    const daily = key === 'app' ? [] : dayDaily.filter((t) => (key === 'work' ? t.context === 'work' : t.context !== 'work'));
-    lists.push(section(`cal-${key}`, contextLabel(key), v[key], {
+    const daily = key === 'app' ? [] : dayDaily.filter((t) => dailyKey(t) === key);
+    lists.push(section(`cal-${key}`, ctxName(key), v[key], {
       daily,
       dailyDone: isToday ? daily.filter((t) => dailyDoneToday(t, state.sched.today)).length : 0,
       dailyDay: c.selected,
+      skylight: key === 'home' ? v.skylightHome : [],
     }));
   }
   const pressed = (m) => `aria-pressed="${mode === m}"`;
@@ -1126,6 +1185,7 @@ function calendarHtml() {
   </div>
   <div class="cal-day-head">
     <h2>${esc(formatDay(c.selected, { weekday: 'long', month: 'short', day: 'numeric' }))} <span class="count">${total || ''}</span></h2>
+    ${(() => { const off = dayOffInfo(c.selected, state.settings); return off ? `<p class="day-off-note" style="margin:0 14px 4px">Day off${off.name ? `: ${esc(off.name)}` : ''}</p>` : ''; })()}
     <p class="hint">${mode === 'until-due'
       ? 'Open tasks from the day they start (or were added) through their due date.'
       : 'Tasks due or starting this day.'}${c.selected === previewDay
@@ -1308,14 +1368,179 @@ function importHtml() {
     </div>
     <div><button class="primary" data-act="import" ${state.importBusy ? 'disabled' : ''}>${state.importBusy ? 'Importing…' : 'Import action items'}</button></div>
     ${result}
+  </div>
+  ${skylightHtml()}`;
+}
+
+function skylightHtml() {
+  const r = state.skylightResult;
+  const s = state.settings;
+  const lists = s.skylightLists.length ? ` and items on ${s.skylightLists.map((l) => `“${esc(l)}”`).join(', ')}` : '';
+  let result = '';
+  if (r) {
+    result = `
+    <div class="result">
+      <h3>${r.added.length ? `Added ${r.added.length} to Home` : 'Nothing new from Skylight'}</h3>
+      ${r.added.length ? `<ul>${r.added.map((t) => `<li>${esc(t.title)}${t.dueDate ? ` <span class="why">${esc(formatDay(t.dueDate))}</span>` : ''}</li>`).join('')}</ul>` : ''}
+      ${r.skipped.length ? `<p class="why">${r.skipped.length} already imported, skipped.</p>` : ''}
+      ${r.warnings.map((w) => `<p class="why">${esc(w)}</p>`).join('')}
+    </div>`;
+  }
+  return `
+  <div class="panel">
+    <h2>Skylight</h2>
+    <p class="hint" style="margin:0">Pulls unfinished chores for ${esc(s.granolaAliases.join(' or ') || 'you')} from Skylight's chore chart${lists} into Home as High priority. Pressing it again only adds new ones. Names and lists are set in Settings &gt; Imports.</p>
+    <div><button class="primary" data-act="skylight-pull" ${state.skylightBusy ? 'disabled' : ''}>${state.skylightBusy ? 'Pulling…' : 'Pull from Skylight'}</button></div>
+    ${result}
   </div>`;
+}
+
+// ---------------------------------------------------------------- Settings: your own lists and days off
+// Both are edited in the Settings form like everything else there, and kept by Save settings.
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+function catRowHtml(c) {
+  return `<li class="cat-row" data-cat-id="${esc(c.id)}" style="--cat:${esc(c.color)}">
+    <input type="color" data-cat-color value="${esc(c.color.toLowerCase())}" aria-label="Color for ${esc(c.name)}">
+    <input type="text" data-cat-name value="${esc(c.name)}" maxlength="${MAX_CATEGORY_NAME}" aria-label="List name">
+    <label class="chk" title="Start/stop timers on its tasks, counted on the Time tab"><input type="checkbox" data-cat-timers ${c.timers ? 'checked' : ''}>Timers</label>
+    <label class="chk" title="Its tasks can repeat every day (Daily)"><input type="checkbox" data-cat-daily ${c.daily ? 'checked' : ''}>Daily / Repeats</label>
+    <span class="cat-tools">
+      <button type="button" class="plain" data-act="cat-up" aria-label="Move ${esc(c.name)} up" title="Move up">↑</button>
+      <button type="button" class="plain" data-act="cat-down" aria-label="Move ${esc(c.name)} down" title="Move down">↓</button>
+      <button type="button" class="danger" data-act="cat-del" aria-label="Remove the list ${esc(c.name)}">Remove</button>
+    </span>
+  </li>`;
+}
+
+/** Your lists as they stand in the Settings form (not yet saved). */
+function formCategories(form) {
+  return [...form.querySelectorAll('.cat-row')].map((li) => ({
+    id: li.dataset.catId,
+    name: li.querySelector('[data-cat-name]').value.replace(/\s+/g, ' ').trim(),
+    color: li.querySelector('[data-cat-color]').value.toUpperCase(),
+    timers: li.querySelector('[data-cat-timers]').checked,
+    daily: li.querySelector('[data-cat-daily]').checked,
+  }));
+}
+
+const fmtRange = (d) => (d.start === d.end
+  ? formatDay(d.start, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })
+  : `${formatDay(d.start, { month: 'short', day: 'numeric' })} – ${formatDay(d.end, { month: 'short', day: 'numeric', year: 'numeric' })}`);
+
+function offRowHtml(d) {
+  const past = d.end < state.sched.today;
+  return `<li class="off-item${past ? ' past' : ''}" data-off="${esc(JSON.stringify(d))}">
+    <span class="off-when">${esc(fmtRange(d))}</span><span class="off-name">${esc(d.name)}${past ? ' (past)' : ''}</span>
+    <button type="button" class="plain off-del" data-act="off-del" aria-label="Remove the day off ${esc(fmtRange(d))}">×</button>
+  </li>`;
+}
+
+/** The next date a yearly holiday falls on (today counts). */
+function nextHoliday(h) {
+  const y = Number(state.sched.today.slice(0, 4));
+  for (const year of [y, y + 1, y + 2]) { const d = holidayDate(h, year); if (d && d >= state.sched.today) return d; }
+  return null;
+}
+
+function holRowHtml(h) {
+  const next = nextHoliday(h);
+  return `<li class="off-item" data-hol="${esc(JSON.stringify(h))}">
+    <span class="off-when">${esc(h.name || holidayRule(h))}</span>
+    <span class="off-name">${esc(h.name ? holidayRule(h) : '')}${next ? `${h.name ? ' · ' : ''}next ${esc(formatDay(next, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }))}` : ''}</span>
+    <button type="button" class="plain off-del" data-act="hol-del" aria-label="Remove the holiday ${esc(h.name || holidayRule(h))}">×</button>
+  </li>`;
+}
+
+const formDaysOff = (form) => [...form.querySelectorAll('[data-off]')].map((li) => JSON.parse(li.dataset.off));
+const formHolidays = (form) => [...form.querySelectorAll('[data-hol]')].map((li) => JSON.parse(li.dataset.hol));
+
+/** Redraw the two lists from what's in them now, tidied (sorted, no repeats). */
+function redrawOffLists(form, { daysOff = formDaysOff(form), holidays = formHolidays(form) } = {}) {
+  const n = normalizeSettings({ daysOff, holidays });
+  form.querySelector('#days-off-list').innerHTML = n.daysOff.map(offRowHtml).join('');
+  form.querySelector('#holiday-list').innerHTML = n.holidays.map(holRowHtml).join('');
+  form.querySelector('#days-off-empty').hidden = n.daysOff.length > 0;
+  form.querySelector('#holiday-empty').hidden = n.holidays.length > 0;
+  settingsDirty = true;
+}
+
+function listsSettingsHtml(s) {
+  return `
+    <h2>Lists</h2>
+    <p class="hint" style="margin:0">Work and Home swap places with your work hours, and App holds ideas for this app. Lists you add here show below Work and Home, in this order (use the arrows to change it). Choose for each list whether its tasks get timers and can repeat.</p>
+    <ul class="cat-list" id="cat-list">${s.categories.map(catRowHtml).join('')}</ul>
+    <div class="cat-add">
+      <input type="text" data-cat-new maxlength="${MAX_CATEGORY_NAME}" placeholder="New list, e.g. Side projects" aria-label="New list name">
+      <button type="button" class="plain" data-act="cat-add">Add list</button>
+    </div>`;
+}
+
+function daysOffSettingsHtml(s) {
+  const months = MONTHS.map((m, i) => `<option value="${i + 1}">${m}</option>`).join('');
+  return `
+    <h2>Days off</h2>
+    <p class="hint" style="margin:0">Days you won't be working, like vacation or a holiday. On these days Home stays on top all day, Work waits for your next work day, timers don't stop at your usual end time, and "Work days only" Daily tasks are skipped.</p>
+    <ul class="off-list" id="days-off-list">${s.daysOff.map(offRowHtml).join('')}</ul>
+    <p class="hint" id="days-off-empty" style="margin:0"${s.daysOff.length ? ' hidden' : ''}>No days off added.</p>
+    <div class="off-add">
+      <label>From<input type="date" data-off-start></label>
+      <label>To (optional)<input type="date" data-off-end></label>
+      <label class="grow">Name (optional)<input type="text" data-off-name maxlength="60" placeholder="e.g. Vacation"></label>
+      <button type="button" class="plain" data-act="off-add">Add</button>
+    </div>
+    <h2 style="font-size:1rem">Every year</h2>
+    <ul class="off-list" id="holiday-list">${s.holidays.map(holRowHtml).join('')}</ul>
+    <p class="hint" id="holiday-empty" style="margin:0"${s.holidays.length ? ' hidden' : ''}>No yearly holidays added.</p>
+    <div class="off-add">
+      <label class="grow">Name<input type="text" data-hol-name maxlength="60" placeholder="e.g. Independence Day"></label>
+      <label>Month<select data-hol-month>${months}</select></label>
+      <label>Falls on<select data-hol-kind>
+        <option value="date">A date</option><option value="weekday">A weekday</option></select></label>
+      <label data-hol-date-wrap>Date<input type="number" data-hol-day min="1" max="31" value="1" style="width:5em"></label>
+      <label data-hol-nth-wrap hidden>Which<select data-hol-nth>
+        <option value="1">1st</option><option value="2">2nd</option><option value="3">3rd</option><option value="4">4th</option><option value="-1">Last</option></select></label>
+      <label data-hol-wd-wrap hidden>Day<select data-hol-wd>${WEEKDAYS.map((d, i) => `<option value="${i}">${d}</option>`).join('')}</select></label>
+      <button type="button" class="plain" data-act="hol-add">Add</button>
+    </div>
+    <div><button type="button" class="plain" data-act="hol-us">Add common US holidays</button></div>
+    <p class="hint" style="margin:0">A holiday that lands on a weekend isn't moved. If you get the Friday or Monday off instead, add that day above.</p>`;
+}
+
+/** The Settings groups: each is a button on the Settings page that opens a popup. */
+const SETTINGS_GROUPS = [
+  { id: 'hours', title: 'Work hours & time off' },
+  { id: 'tasks', title: 'Tasks' },
+  { id: 'imports', title: 'Imports' },
+  { id: 'look', title: 'Appearance' },
+  { id: 'account', title: 'Account & About' },
+];
+let settingsGroup = null; // the open Settings popup, kept open across redraws (e.g. a sync update)
+
+function settingsSummary(id, s) {
+  const names = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  if (id === 'hours') {
+    const d = s.workDays;
+    const run = d.length > 2 && d.every((x, i) => i === 0 || x === d[i - 1] + 1);
+    const days = !d.length ? 'No work days' : run ? `${names[d[0]]}–${names[d[d.length - 1]]}` : d.map((x) => names[x]).join(', ');
+    const off = s.daysOff.length + s.holidays.length;
+    return `${days}, ${formatClock(s.workStart)}–${formatClock(s.workEnd)}${off ? ` · ${off} day${off === 1 ? '' : 's'} off` : ''}`;
+  }
+  if (id === 'tasks') {
+    const lists = s.categories.length;
+    return `${lists ? `${lists} list${lists === 1 ? '' : 's'} of your own` : 'Work, Home and App'} · statuses · reminders ${s.dueSoonDays ? `${s.dueSoonDays} day${s.dueSoonDays === 1 ? '' : 's'} ahead` : 'on the day'}`;
+  }
+  if (id === 'imports') return `Granola and Skylight · pull on open ${s.skylightAutoPull ? 'on' : 'off'}`;
+  if (id === 'look') return `Colors · ${{ auto: 'match device', light: 'light', dark: 'dark' }[s.theme]}${host.available ? ' · desktop window' : ''}`;
+  return `Sign out · version ${WEB_VERSION}`;
 }
 
 function settingsHtml() {
   const s = state.settings;
   const names = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  return `
-  <form class="panel" id="settings-form">
+  const body = {
+    hours: `
     <h2>Work hours</h2>
     <div class="two">
       <label>Start<input type="time" name="workStart" value="${esc(s.workStart)}" required></label>
@@ -1329,8 +1554,8 @@ function settingsHtml() {
     <h2>End of the work day</h2>
     <label>Show the Extend day button this many minutes before work ends
       <input type="number" name="extendPromptMinutes" min="1" max="120" step="1" value="${esc(s.extendPromptMinutes)}" required></label>
-    <label>Keep the button up this many minutes before it goes away on its own
-      <input type="number" name="extendVisibleMinutes" min="1" max="240" step="1" value="${esc(s.extendVisibleMinutes)}" required></label>
+    <label>Keep the button up this many minutes after work ends (0 = it goes away when work ends)
+      <input type="number" name="extendAfterMinutes" min="0" max="240" step="1" value="${esc(s.extendAfterMinutes)}" required></label>
     <label>Default time Extend day adds (minutes)
       <input type="number" name="extendDefaultMinutes" min="5" max="480" step="5" value="${esc(s.extendDefaultMinutes)}" required></label>
     <fieldset class="radio-set">
@@ -1341,7 +1566,7 @@ function settingsHtml() {
     <p class="hint" style="margin:0">${esc((() => {
       const end = s.workEnd.split(':').map(Number); const e = end[0] * 60 + end[1];
       const at = (m) => formatClock(`${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
-      const shown = e - s.extendPromptMinutes, gone = shown + s.extendVisibleMinutes;
+      const shown = e - s.extendPromptMinutes, gone = e + s.extendAfterMinutes;
       if (s.homeOnTopAt === 'workEnd' && gone > e) return `With these settings the button appears at ${at(shown)}, Home goes on top at ${at(e)}, and the button stays up until ${at(gone)}. Pressing it before then puts Work back on top.`;
       return `With these settings the button appears at ${at(shown)} and Home goes on top at ${at(gone)} unless you extend.`;
     })())}</p>
@@ -1350,6 +1575,15 @@ function settingsHtml() {
       <div><button type="button" class="plain" data-act="reset-day-order">Reset lists for today's hours</button></div>
       <p class="hint" style="margin:0">Clears today's Extend day or Switch to Home choice so Work and Home follow your work hours above (saving any changes here first). Your own task order isn't changed.</p>
     </div>
+    ${daysOffSettingsHtml(s)}
+`,
+    tasks: `
+    ${listsSettingsHtml(s)}
+    <h2>Statuses</h2>
+    <label>Your statuses, one per line
+      <textarea name="statusList" rows="5" placeholder="In progress&#10;Waiting" spellcheck="false">${esc(s.statusList.join('\n'))}</textarea></label>
+    <p class="hint" style="margin:0">Offered first, in this order, whenever you type a status on a task or subtask; statuses already in use follow them. Leave it empty to be offered only the ones you've used. ${esc(String(MAX_STATUS_LIST))} at most, ${esc(String(MAX_STATUS_LENGTH))} characters each.</p>
+    <div><button type="button" class="plain" data-act="status-list-reset">Reset to the standard list</button></div>
     <h2>Due date reminders</h2>
     <label>Remind me this many days before a due date
       <input type="number" name="dueSoonDays" min="0" max="30" step="1" value="${esc(s.dueSoonDays)}" required></label>
@@ -1360,19 +1594,22 @@ function settingsHtml() {
       <label><input type="radio" name="dueBannerStart" value="hidden" ${s.dueBannerStart === 'hidden' ? 'checked' : ''}> Hidden until I press Show</label>
     </fieldset>
     <p class="hint" style="margin:0">Applies the next time you open the app. While it's open, Hide and Show work the same either way.</p>
-    <h2>Statuses</h2>
-    <label>Your statuses, one per line
-      <textarea name="statusList" rows="5" placeholder="In progress&#10;Waiting" spellcheck="false">${esc(s.statusList.join('\n'))}</textarea></label>
-    <p class="hint" style="margin:0">Offered first, in this order, whenever you type a status on a task or subtask; statuses already in use follow them. Leave it empty to be offered only the ones you've used. ${esc(String(MAX_STATUS_LIST))} at most, ${esc(String(MAX_STATUS_LENGTH))} characters each.</p>
-    <div><button type="button" class="plain" data-act="status-list-reset">Reset to the standard list</button></div>
-    <h2>Granola</h2>
+`,
+    imports: `
+    <h2>Names</h2>
     <label>Names that mean you (comma separated)<input type="text" name="aliases" value="${esc(s.granolaAliases.join(', '))}"></label>
-    ${host.available ? `<div class="granola-key-row">
+    <p class="hint" style="margin:0">Granola adds action items for these names. Skylight pulls chores for the chore-chart profiles with these names.</p>
+    <label>Skylight lists to include (comma separated)<input type="text" name="skylightLists" value="${esc(s.skylightLists.join(', '))}" placeholder="None: chores only"></label>
+    <p class="hint" style="margin:0">Unfinished items on these Skylight lists come in along with your chores. Use the list names exactly as Skylight shows them.</p>
+    <label><input type="checkbox" name="skylightAutoPull" ${s.skylightAutoPull ? 'checked' : ''}> Pull from Skylight when the app opens</label>
+    ${host.available ? `<h2>Meeting notes</h2>
+    <div class="granola-key-row">
       <span>Meeting notes: <strong>${state.granola.connected ? `Granola connected${state.granola.plan ? ` (${esc(state.granola.plan)} plan)` : ''}` : 'Granola not connected'}</strong></span>
       <button type="button" class="plain" data-act="granola-connect">${state.granola.connected ? 'Manage' : 'Connect Granola'}</button>
     </div>
     <p class="hint" style="margin:0">The desktop app pulls your enhanced notes into the Notes tab when it opens and every 15 minutes, through Granola's official MCP connection. The sign-in is kept on this computer only, encrypted with your Windows sign-in.${state.granola.plan === 'free' ? " Granola's free plan shares the last 30 days of meetings and up to 10 reads an hour." : ''}</p>` : ''}
-    ${host.available ? desktopSettingsHtml() : ''}
+`,
+    look: `
     <h2>Colors</h2>
     <div class="seg theme-seg" role="group" aria-label="Theme">
       ${[['auto', 'Match device'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) =>
@@ -1399,6 +1636,9 @@ function settingsHtml() {
     </div>
     <p class="hint" style="margin:0">Changes preview right away; Save settings keeps them on all your devices. Colours are adjusted slightly where needed so text stays readable.</p>
     <div><button type="button" class="plain" data-act="color-reset-all">Reset all colors</button></div>
+    ${host.available ? desktopSettingsHtml() : ''}
+`,
+    account: `
     <h2>Account</h2>
     <div><button type="button" class="plain" data-act="signout">Sign out</button></div>
     <h2>About</h2>
@@ -1407,8 +1647,46 @@ function settingsHtml() {
       ${host.available ? `<dt>Desktop app</dt><dd>${esc(state.shellVersion || 'older than 1.1.0')}</dd>` : ''}
       <dt>Loaded from</dt><dd>${esc(location.host)}</dd>
     </dl>
-    <div class="settings-save"><button class="primary" type="submit">Save settings</button></div>
+`,
+  };
+  const dialog = (g) => `
+    <dialog class="settings-dlg" id="sdlg-${g.id}" aria-labelledby="sdlg-${g.id}-title">
+      <div class="settings-dlg-head">
+        <h2 id="sdlg-${g.id}-title">${esc(g.title)}</h2>
+        <button type="button" class="link settings-x" data-act="settings-cancel" aria-label="Close" title="Close">×</button>
+      </div>
+      <div class="settings-dlg-body">${body[g.id]}</div>
+      <div class="settings-dlg-foot">
+        ${g.id === 'account'
+          ? '<button type="button" class="primary" data-act="settings-cancel">Close</button>'
+          : '<button type="button" class="plain" data-act="settings-cancel">Cancel</button><button class="primary" type="submit">Save</button>'}
+      </div>
+    </dialog>`;
+  return `
+  <form class="panel" id="settings-form">
+    <div class="settings-menu">
+      ${SETTINGS_GROUPS.map((g) => `
+      <button type="button" class="settings-btn" data-act="settings-open" data-group="${g.id}">
+        <span class="t">${esc(g.title)}</span><span class="d">${esc(settingsSummary(g.id, s))}</span><span class="chev" aria-hidden="true">›</span>
+      </button>`).join('')}
+    </div>
+    ${SETTINGS_GROUPS.map(dialog).join('')}
   </form>`;
+}
+
+/** Shows the Settings popup that's meant to be open (after a redraw replaced it). */
+function showSettingsDialog() {
+  if (state.view !== 'settings' || !settingsGroup) return;
+  const dlg = document.getElementById(`sdlg-${settingsGroup}`);
+  if (dlg && !dlg.open) dlg.showModal();
+}
+
+/** Cancel / × / Esc: close the popup and throw away its unsaved edits (and color preview). */
+function cancelSettingsDialog() {
+  settingsGroup = null;
+  if (settingsDirty) applyTheme(state.settings);
+  settingsDirty = false;
+  renderView();
 }
 
 // ---------------------------------------------------------------- drag and drop
@@ -1510,7 +1788,7 @@ function askToNest(srcId, targetId) {
   const n = (src.subtasks || []).length;
   if (n) notes.push(`Its ${n} subtask${n === 1 ? '' : 's'} move${n === 1 ? 's' : ''} with it.`);
   if (src.note?.trim()) notes.push(`Its note is added to ${esc(tgt.title)}'s note.`);
-  if (src.context !== tgt.context && tgt.context) notes.push(`It joins the ${contextLabel(tgt.context)} list with ${esc(tgt.title)}.`);
+  if (src.context !== tgt.context && tgt.context) notes.push(`It joins the ${esc(ctxName(tgt.context))} list with ${esc(tgt.title)}.`);
   $('#nest-details').innerHTML = notes.map((x) => `<li>${x}</li>`).join('');
   $('#nest-details').hidden = !notes.length;
   dlg.returnValue = '';
@@ -1531,7 +1809,7 @@ async function nestTask(srcId, targetId) {
   Object.assign(tgt, after);
   state.tasks = state.tasks.filter((t) => t.id !== srcId);
   if (state.expandedId === srcId) state.expandedId = null;
-  setFolded(targetId, false);
+  subsOpen.add(targetId); // show everything it now holds (folds again next time the app opens)
   render();
   await db.updateTask(targetId, after);
   await db.deleteTask(srcId);
@@ -1600,6 +1878,77 @@ function wireView() {
         for (const inp of form.querySelectorAll(sel)) inp.dataset.custom = '0';
         settingsDirty = true;
         previewSettingsForm();
+        break;
+      }
+      case 'cat-add': {
+        const form = btn.closest('#settings-form');
+        const input = form.querySelector('[data-cat-new]');
+        const name = input.value.replace(/\s+/g, ' ').trim();
+        const current = formCategories(form);
+        if (!name) { input.focus(); break; }
+        if (current.length >= MAX_CATEGORIES) { toast(`${MAX_CATEGORIES} lists at most.`); break; }
+        if (['work', 'home', 'app', 'needs sorting', 'daily', ...current.map((c) => c.name.toLowerCase())].includes(name.toLowerCase())) {
+          toast(`There's already a list called ${name}.`); break;
+        }
+        const c = { id: newCategoryId(), name: name.slice(0, MAX_CATEGORY_NAME), color: nextCategoryColor(current), timers: true, daily: true };
+        form.querySelector('#cat-list').insertAdjacentHTML('beforeend', catRowHtml(c));
+        input.value = '';
+        settingsDirty = true;
+        previewSettingsForm();
+        input.focus();
+        break;
+      }
+      case 'cat-up': case 'cat-down': {
+        const li = btn.closest('.cat-row');
+        const other = act === 'cat-up' ? li.previousElementSibling : li.nextElementSibling;
+        if (other) { if (act === 'cat-up') other.before(li); else other.after(li); settingsDirty = true; btn.focus(); }
+        break;
+      }
+      case 'cat-del': {
+        const li = btn.closest('.cat-row');
+        const cid = li.dataset.catId;
+        const name = li.querySelector('[data-cat-name]').value.trim() || 'this list';
+        const open = state.tasks.filter((t) => t.context === cid && !t.completedAt).length;
+        if (open && !confirm(`Remove ${name}? Its ${open} open task${open === 1 ? '' : 's'} will move to Needs sorting, where you can pick another list. Nothing is deleted.`)) break;
+        li.remove();
+        settingsDirty = true;
+        previewSettingsForm();
+        break;
+      }
+      case 'off-add': {
+        const form = btn.closest('#settings-form');
+        const start = form.querySelector('[data-off-start]').value;
+        const end = form.querySelector('[data-off-end]').value || start;
+        if (!start) { toast('Pick the first day off.'); form.querySelector('[data-off-start]').focus(); break; }
+        if (end < start) { toast('The last day can\'t be before the first.'); break; }
+        redrawOffLists(form, { daysOff: [...formDaysOff(form), { start, end, name: form.querySelector('[data-off-name]').value }] });
+        for (const sel of ['[data-off-start]', '[data-off-end]', '[data-off-name]']) form.querySelector(sel).value = '';
+        break;
+      }
+      case 'off-del': { const form = btn.closest('#settings-form'); btn.closest('li').remove(); redrawOffLists(form); break; }
+      case 'hol-del': { const form = btn.closest('#settings-form'); btn.closest('li').remove(); redrawOffLists(form); break; }
+      case 'hol-add': {
+        const form = btn.closest('#settings-form');
+        const q = (sel) => form.querySelector(sel);
+        const kind = q('[data-hol-kind]').value;
+        const h = { name: q('[data-hol-name]').value, month: Number(q('[data-hol-month]').value), kind };
+        if (kind === 'weekday') Object.assign(h, { nth: Number(q('[data-hol-nth]').value), weekday: Number(q('[data-hol-wd]').value) });
+        else {
+          h.day = Number(q('[data-hol-day]').value);
+          const max = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][h.month - 1];
+          if (!(h.day >= 1 && h.day <= max)) { toast(`${MONTHS[h.month - 1]} has ${max} days.`); break; }
+        }
+        redrawOffLists(form, { holidays: [...formHolidays(form), h] });
+        q('[data-hol-name]').value = '';
+        break;
+      }
+      case 'hol-us': {
+        const form = btn.closest('#settings-form');
+        const have = formHolidays(form);
+        const key = (h) => JSON.stringify([h.month, h.kind, h.day, h.nth, h.weekday, h.plusDays || 0]);
+        const added = US_HOLIDAYS.filter((h) => !have.some((x) => key(x) === key(h)));
+        redrawOffLists(form, { holidays: [...have, ...added] });
+        toast(added.length ? `Added ${added.length} holiday${added.length === 1 ? '' : 's'}. Remove any you work, then Save settings.` : 'Those are already in your list.');
         break;
       }
       case 'status-list-reset': {
@@ -1711,7 +2060,7 @@ function wireView() {
         state.timeAddDay = btn.dataset.day; state.timeEdit = null;
         focusAfterRender = 'select[data-time-task]'; render({ force: true }); break;
       case 'time-add-save': saveTimeAdd(); break;
-      case 'toggle-subs': setFolded(id, !folded.has(id)); render(); break;
+      case 'toggle-subs': if (subsOpen.has(id)) subsOpen.delete(id); else subsOpen.add(id); render(); break;
       case 'toggle-section': {
         const key = btn.dataset.section;
         setSectionCollapsed(key, !sectionState.collapsed.has(key));
@@ -1812,14 +2161,18 @@ function wireView() {
       case 'note-revert': revertNoteEdit(state.noteOpen); break;
       case 'note-show-original': state.noteShowOriginal = !state.noteShowOriginal; render({ force: true }); break;
       case 'notes-filter': state.notesFilter = btn.dataset.val; render({ force: true }); break;
-      case 'cats-edit': state.catEditing = !state.catEditing; render({ force: true }); break;
-      case 'cat-add': addCategory(btn.closest('.cat-editor').querySelector('[data-cat-new]')); break;
-      case 'cat-delete': deleteCategory(btn.dataset.cat); break;
+      case 'notecats-edit': state.catEditing = !state.catEditing; render({ force: true }); break;
+      case 'notecat-add': addCategory(btn.closest('.notecat-editor').querySelector('[data-notecat-new]')); break;
+      case 'notecat-delete': deleteCategory(btn.dataset.notecat); break;
       case 'note-remove': removeNote(btn.dataset.note); break;
       case 'note-tasks': noteToTasks(btn.dataset.note); break;
       case 'granola-sync': requestGranolaSync({ manual: true }); break;
       case 'granola-connect': host.granolaConnect(); break;
       case 'force-import': doImport([btn.dataset.fp]); break;
+      case 'skylight-pull': doSkylightPull(); break;
+      case 'skylight-error-close': state.skylightError = null; render(); break;
+      case 'settings-open': settingsGroup = btn.dataset.group; showSettingsDialog(); break;
+      case 'settings-cancel': cancelSettingsDialog(); break;
       case 'signout': {
         const n = sync.status().pending;
         if (n && !confirm(`${n} change${n === 1 ? ' hasn\'t' : 's haven\'t'} reached Supabase yet and will be lost if you sign out now. Sign out anyway?`)) break;
@@ -1832,7 +2185,7 @@ function wireView() {
   view.addEventListener('change', (e) => {
     const el = e.target;
     if (el.matches('select[data-note-cat]')) { setNoteCategory(el.dataset.noteCat, el.value || null); return; }
-    if (el.matches('input[data-cat-name]')) { renameCategory(el.dataset.catName, el); return; }
+    if (el.matches('input[data-notecat-name]')) { renameCategory(el.dataset.notecatName, el); return; }
     const id = el.closest('.task')?.dataset.id;
     if (el.dataset.act === 'done') { guarded(() => setDone(id, el.checked)); return; }
     if (el.dataset.act === 'sub-done') {
@@ -1893,9 +2246,9 @@ function wireView() {
       if (e.key === 'Escape') { state.timeEdit = null; document.activeElement.blur(); render({ force: true }); }
     }
     if (e.target.matches('input[data-time-add-input]') && e.key === 'Enter') { e.preventDefault(); saveTimeAdd(); }
-    if (e.target.matches('input[data-cat-new]') && e.key === 'Enter') { e.preventDefault(); addCategory(e.target); }
+    if (e.target.matches('input[data-notecat-new]') && e.key === 'Enter') { e.preventDefault(); addCategory(e.target); }
     if (e.target.matches('textarea[data-note-edit]') && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveNoteEdit(); }
-    if (e.target.matches('input[data-cat-name]') && e.key === 'Enter') { e.preventDefault(); e.target.blur(); }
+    if (e.target.matches('input[data-notecat-name]') && e.key === 'Enter') { e.preventDefault(); e.target.blur(); }
     if (e.key === 'Enter' && e.target.hasAttribute('data-sub-title')) { e.preventDefault(); e.target.blur(); } // blur saves the new name
     if (e.key === 'Enter' && e.target.hasAttribute('data-sub-new')) { e.preventDefault(); addSubtaskFromInput(e.target); }
     if (e.key === 'Enter' && e.target.hasAttribute('data-sub-new-due')) {
@@ -1905,6 +2258,23 @@ function wireView() {
 
   // Remember whether "By task" is open, so refreshes don't fold it away.
   view.addEventListener('toggle', (e) => { if (e.target.matches?.('.time-by-task')) state.timeByTaskOpen = e.target.open; }, true);
+
+  view.addEventListener('change', (e) => {
+    if (!e.target.matches('#settings-form [data-hol-kind]')) return;
+    const form = e.target.closest('#settings-form');
+    const weekday = e.target.value === 'weekday';
+    form.querySelector('[data-hol-date-wrap]').hidden = weekday;
+    form.querySelector('[data-hol-nth-wrap]').hidden = !weekday;
+    form.querySelector('[data-hol-wd-wrap]').hidden = !weekday;
+  });
+  view.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    const map = { 'data-cat-new': 'cat-add', 'data-off-name': 'off-add', 'data-hol-name': 'hol-add' };
+    const attr = Object.keys(map).find((a) => e.target.hasAttribute?.(a));
+    if (!attr) return;
+    e.preventDefault(); // don't submit the whole Settings form
+    e.target.closest('#settings-form').querySelector(`[data-act="${map[attr]}"]`).click();
+  });
 
   view.addEventListener('input', (e) => {
     const draftFor = e.target.closest('.sub-new')?.querySelector('[data-sub-new]')?.dataset.subNew;
@@ -1923,6 +2293,13 @@ function wireView() {
     if (e.target.matches('textarea[data-note-edit]') && state.noteEdit) state.noteEdit.text = e.target.value; // a redraw keeps the draft
   });
 
+  // Esc on a Settings popup works like Cancel ('cancel' doesn't bubble, so listen while capturing).
+  view.addEventListener('cancel', (e) => {
+    if (!e.target.classList?.contains('settings-dlg')) return;
+    e.preventDefault();
+    cancelSettingsDialog();
+  }, true);
+
   view.addEventListener('submit', (e) => {
     if (e.target.id !== 'settings-form') return;
     e.preventDefault();
@@ -1936,7 +2313,9 @@ function wireView() {
     guarded(async () => {
       await db.saveSettings(next);
       state.settings = next;
+      await tidyTasksForLists(prevSettings, next);
       settingsDirty = false;
+      settingsGroup = null;
       applyTheme(next);
       state.addCtxTouched = false;
       state.addCtx = null;
@@ -1946,6 +2325,24 @@ function wireView() {
       if (!askIfWorkComesBack(prevSettings, next, { fromSave: true })) toast('Settings saved');
     });
   });
+}
+
+/**
+ * After lists change in Settings: tasks in a removed list move to Needs sorting (nothing is
+ * deleted), and a list that no longer has timers stops any timer running on its tasks.
+ * Daily tasks in a list that lost Daily keep repeating until you change them (their editor
+ * still shows Repeats so you can).
+ */
+async function tidyTasksForLists(prev, next) {
+  const ids = new Set(next.categories.map((c) => c.id));
+  const removed = prev.categories.filter((c) => !ids.has(c.id)).map((c) => c.id);
+  const moved = state.tasks.filter((t) => removed.includes(t.context));
+  for (const t of moved) { t.context = null; await db.updateTask(t.id, { context: null }); }
+  if (moved.some((t) => !t.completedAt)) toast(`${moved.filter((t) => !t.completedAt).length} task(s) moved to Needs sorting.`);
+  for (const c of next.categories) {
+    if (c.timers) continue;
+    for (const t of state.tasks.filter((x) => x.context === c.id)) await stopTimerIfFor(t.id);
+  }
 }
 
 /** Settings > Desktop: only in the Windows shell, and saved on this computer rather than synced. */
@@ -1976,22 +2373,34 @@ function readSettingsForm(form) {
       workStart: f.workStart.value,
       workEnd: f.workEnd.value,
       extendPromptMinutes: Number(f.extendPromptMinutes.value),
-      extendVisibleMinutes: Number(f.extendVisibleMinutes.value),
+      extendAfterMinutes: Number(f.extendAfterMinutes.value),
       extendDefaultMinutes: Number(f.extendDefaultMinutes.value),
       workDays: [...form.querySelectorAll('input[name=workDays]:checked')].map((x) => Number(x.value)),
       timezone: f.timezone.value.trim() || null,
       granolaAliases: f.aliases.value.split(',').map((a) => a.trim()).filter(Boolean),
+      skylightLists: f.skylightLists.value.split(','),
+      skylightAutoPull: f.skylightAutoPull.checked,
       dueSoonDays: Number(f.dueSoonDays.value),
       dueBannerStart: f.dueBannerStart.value,
       homeOnTopAt: f.homeOnTopAt.value,
       statusList: f.statusList.value.split('\n'), // normalizeSettings tidies, de-duplicates and caps it
       theme: f.theme.value,
       colors: formColors(form),
+      categories: formCategories(form),
+      daysOff: formDaysOff(form),
+      holidays: formHolidays(form),
     });
     if (next.timezone) {
       try { new Intl.DateTimeFormat('en-US', { timeZone: next.timezone }); } catch { toast(`Unknown time zone: ${next.timezone}`); return null; }
     }
     if (f.workEnd.value <= f.workStart.value) { toast('Work end must be after work start.'); return null; }
+    const typed = formCategories(form);
+    const seen = new Set(['work', 'home', 'app', 'needs sorting', 'daily']);
+    for (const c of typed) {
+      if (!c.name) { toast('Give every list a name.'); return null; }
+      if (seen.has(c.name.toLowerCase())) { toast(`There's already a list called ${c.name}.`); return null; }
+      seen.add(c.name.toLowerCase());
+    }
     return next;
 }
 
@@ -2005,7 +2414,8 @@ function formColors(form) {
 function previewSettingsForm() {
   const form = document.getElementById('settings-form');
   if (!form) return;
-  const preview = normalizeSettings({ ...state.settings, theme: form.elements.theme.value, colors: formColors(form) });
+  const preview = normalizeSettings({ ...state.settings, theme: form.elements.theme.value, colors: formColors(form), categories: formCategories(form) });
+  for (const li of form.querySelectorAll('.cat-row')) li.style.setProperty('--cat', li.querySelector('[data-cat-color]').value);
   applyTheme(preview, { remember: false });
   const theme = activeTheme(preview);
   for (const inp of form.querySelectorAll('input[data-key]')) {
@@ -2022,6 +2432,7 @@ function dayOrderSummary() {
   const st = state.sched, set = state.settings;
   const ext = set.workExtension && set.workExtension.date === st.today ? set.workExtension : null;
   if (st.mode === 'work') return `Work is on top until ${formatClock(st.workEnd)}${st.extended ? ' (extended today)' : ''}.`;
+  if (st.dayOff) return `Home is on top. Today is a day off${st.dayOff.name ? ` (${st.dayOff.name})` : ''}.`;
   if (!st.isWorkday) return 'Home is on top. Today isn\'t a work day.';
   if (st.beforeWork) return `Home is on top until work starts at ${formatClock(set.workStart)}.`;
   if (ext?.ended) return `Home is on top. You switched to Home at ${formatClock(ext.endTime)}.`;
@@ -2221,18 +2632,18 @@ function notesListHtml() {
 
 function categoryEditorHtml() {
   const cats = state.settings.noteCategories;
-  return `<div class="cat-editor result">
+  return `<div class="notecat-editor result">
     <h3>Categories</h3>
     ${cats.length ? `<ul>${cats.map((c) => `<li>
-      <input type="text" data-cat-name="${esc(c.id)}" value="${esc(c.name)}" maxlength="${MAX_CATEGORY_LENGTH}" aria-label="Category name">
-      <button type="button" class="plain" data-act="cat-delete" data-cat="${esc(c.id)}" title="Delete this category (its notes become Uncategorized)">Delete</button>
+      <input type="text" data-notecat-name="${esc(c.id)}" value="${esc(c.name)}" maxlength="${MAX_NOTE_CATEGORY_LENGTH}" aria-label="Category name">
+      <button type="button" class="plain" data-act="notecat-delete" data-notecat="${esc(c.id)}" title="Delete this category (its notes become Uncategorized)">Delete</button>
     </li>`).join('')}</ul>` : '<p class="why">No categories yet.</p>'}
-    <div class="cat-new">
-      <input type="text" data-cat-new placeholder="New category" maxlength="${MAX_CATEGORY_LENGTH}" aria-label="New category name">
-      <button type="button" class="primary" data-act="cat-add">Add</button>
+    <div class="notecat-new">
+      <input type="text" data-notecat-new placeholder="New category" maxlength="${MAX_NOTE_CATEGORY_LENGTH}" aria-label="New category name">
+      <button type="button" class="primary" data-act="notecat-add">Add</button>
     </div>
     <p class="why">Rename a category by editing its name. A new note in a Granola folder with the same name as a category goes into that category on its own.</p>
-    <div><button type="button" class="link" data-act="cats-edit">Done</button></div>
+    <div><button type="button" class="link" data-act="notecats-edit">Done</button></div>
   </div>`;
 }
 
@@ -2254,7 +2665,7 @@ function notesHtml() {
       ${chip('all', 'All', counts.all)}
       ${cats.map((c) => chip(c.id, c.name, counts[c.id] || 0)).join('')}
       ${chip('none', 'Uncategorized', counts.none)}
-      <button type="button" class="link" data-act="cats-edit" aria-expanded="${state.catEditing}">${cats.length ? 'Edit categories' : 'Add categories'}</button>
+      <button type="button" class="link" data-act="notecats-edit" aria-expanded="${state.catEditing}">${cats.length ? 'Edit categories' : 'Add categories'}</button>
     </div>
     ${state.catEditing ? categoryEditorHtml() : ''}
   </div>
@@ -2443,12 +2854,12 @@ function addCategory(input) {
   const name = input.value.replace(/\s+/g, ' ').trim();
   const cats = state.settings.noteCategories;
   if (!name) { input.focus(); return; }
-  if (cats.length >= MAX_CATEGORIES) { toast(`${MAX_CATEGORIES} categories at most.`); return; }
+  if (cats.length >= MAX_NOTE_CATEGORIES) { toast(`${MAX_NOTE_CATEGORIES} categories at most.`); return; }
   const same = cats.find((c) => c.name.toLowerCase() === name.toLowerCase());
   if (same) { toast(`“${same.name}” is already a category.`); return; }
   saveCategories([...cats, { id: entryId(), name }]);
   input.value = '';
-  focusAfterRender = '[data-cat-new]';
+  focusAfterRender = '[data-notecat-new]';
   render({ force: true });
 }
 function renameCategory(id, input) {
@@ -2558,6 +2969,53 @@ async function doImport(force, payload = null) {
   render();
 }
 
+// ---------------------------------------------------------------- Skylight import
+/**
+ * Pulls from Skylight. `auto` (when the app opens) stays quiet: a message only when tasks
+ * were added, and nothing at all if there's nothing to pull for or the device is offline.
+ * Any failure shows in the red box at the top of Tasks until closed or the next pull works.
+ */
+async function doSkylightPull({ auto = false } = {}) {
+  if (state.skylightBusy) return;
+  if (!state.settings.granolaAliases.length && !state.settings.skylightLists.length) {
+    if (!auto) toast('Add your name (or a Skylight list) in Settings > Imports first.');
+    return;
+  }
+  if (auto && !navigator.onLine) return;
+  state.skylightBusy = true;
+  if (!auto) render();
+  let res = null;
+  try {
+    res = await store.pullSkylight({
+      people: state.settings.granolaAliases,
+      lists: state.settings.skylightLists,
+      today: state.sched.today,
+    });
+  } catch (err) {
+    state.skylightError = err.message;
+    state.skylightResult = { added: [], skipped: [], warnings: [`Skylight: ${err.message}`] };
+    if (!auto) toast(`Skylight: ${err.message}`);
+  }
+  if (res) await guarded(async () => {
+    const result = await runSkylightImport(res.items, {
+      userId,
+      // Skipped only while its task still exists: a deleted Skylight task comes back on the next pull.
+      existingFingerprints: async (fps) => {
+        const live = await sync.liveImportFingerprints(fps);
+        for (const t of state.tasks) if (t.source === 'skylight' && fps.includes(t.sourceRef)) live.add(t.sourceRef);
+        return live;
+      },
+      addTask,
+      logImport: sync.logImport,
+    });
+    state.skylightError = null;
+    state.skylightResult = { ...result, warnings: res.warnings || [] };
+    if (!auto || result.added.length) toast(`Skylight: added ${result.added.length} task${result.added.length === 1 ? '' : 's'} to Home`);
+  });
+  state.skylightBusy = false;
+  render();
+}
+
 // ---------------------------------------------------------------- startup
 async function startApp(uid) {
   userId = uid;
@@ -2581,6 +3039,7 @@ async function startApp(uid) {
   await reload();
   askAboutExtension();
   loadNotes().then(() => requestGranolaSync());
+  if (state.settings.skylightAutoPull) doSkylightPull({ auto: true }); // once per app open, in the background
   unsubscribe?.();
   unsubscribe = store.subscribe(
     (change) => (change?.table === 'meeting_notes' ? scheduleNotesReload() : scheduleReload()),
@@ -2613,6 +3072,7 @@ async function main() {
       state.view = b.dataset.view;
       state.expandedId = null;
       if (settingsDirty) applyTheme(state.settings); // leaving Settings without saving discards the edits and preview
+      settingsGroup = null;
       settingsDirty = false;
       if (state.view === 'today') $('#add').elements.start.value = '';
       if (state.view === 'calendar' && state.cal.selected) $('#add').elements.start.value = state.cal.selected > state.sched.today ? state.cal.selected : '';

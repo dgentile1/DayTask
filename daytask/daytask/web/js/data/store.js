@@ -85,8 +85,47 @@ export async function existingImportFingerprints(fps) {
   const rows = check(await sb.from('import_log').select('fingerprint').in('fingerprint', fps));
   return new Set(rows.map((r) => r.fingerprint));
 }
+/** Of these import fingerprints, the ones whose task still exists (open or checked off). A deleted task's doesn't count. */
+export async function liveImportFingerprints(fps) {
+  if (!fps.length) return new Set();
+  const rows = check(await sb.from('import_log').select('fingerprint,task_id').in('fingerprint', fps));
+  const ids = [...new Set(rows.map((r) => r.task_id).filter(Boolean))];
+  const live = ids.length ? new Set(check(await sb.from('tasks').select('id').in('id', ids)).map((r) => r.id)) : new Set();
+  return new Set(rows.filter((r) => r.task_id && live.has(r.task_id)).map((r) => r.fingerprint));
+}
 export async function logImport(fingerprint, taskId) {
   check(await sb.from('import_log').upsert({ fingerprint, task_id: taskId }, { onConflict: 'user_id,fingerprint' }));
+}
+
+/**
+ * Asks the `skylight` Edge Function for your unfinished Skylight items.
+ * @param {{people: string[], lists: string[], today: string}} body
+ * @returns {Promise<{items: object[], people: string[], lists: string[], warnings: string[]}>}
+ */
+export async function pullSkylight(body) {
+  const { data, error } = await sb.functions.invoke('skylight', { body });
+  if (error) {
+    // The function's own message (wrong password, profile not found...) is in the response body.
+    // Supabase's own errors (function not found, JWT rejected, failed to start) use message/msg instead.
+    let message = error.message || 'Skylight import failed';
+    const res = error.context;
+    if (res && typeof res.text === 'function') {
+      try {
+        const text = await res.text();
+        let j = null;
+        try { j = JSON.parse(text); } catch { /* not JSON */ }
+        const detail = j?.error || j?.message || j?.msg || text.slice(0, 200);
+        message = `${detail || message}${res.status ? ` (HTTP ${res.status})` : ''}`;
+        if (res.status === 404) message += '. Is the function deployed with the name skylight?';
+        if (res.status === 401 && !j?.error) message += '. Try turning off "Verify JWT" on the skylight function (it checks your sign-in itself).';
+      } catch { /* body unreadable */ }
+    }
+    if (error.name === 'FunctionsFetchError' || error.name === 'FunctionsRelayError') {
+      message = `Couldn't reach the Skylight function. Is it deployed, and are you online? (${message})`;
+    }
+    throw new Error(message);
+  }
+  return data;
 }
 
 /** Live updates from other devices. onChange receives Supabase's payload ({ table, ... }); onStatus true (connected) / false. */

@@ -1,0 +1,92 @@
+// Your own lists, days off / holidays, and folded subtasks.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  normalizeSettings, scheduleState, nextWorkday, isWorkDate, dayOffInfo, holidayDate, US_HOLIDAYS,
+  buildTodayView, listHasTimers, listHasDaily, contextLabel, subtasksToShow, dailyForDay,
+} from '../web/js/core/schedule.js';
+import { autoStopAt } from '../web/js/core/timer.js';
+
+const S = { workStart: '08:00', workEnd: '17:00', workDays: [1, 2, 3, 4, 5], timezone: 'America/Chicago' };
+const cst = (ymd, hhmm) => new Date(`${ymd}T${hhmm}:00-06:00`);
+
+test('days off: single day, range, and yearly holidays', () => {
+  const s = normalizeSettings({ ...S, daysOff: [{ start: '2026-12-28', end: '2026-12-31', name: 'Vacation' }, { start: '2026-12-07' }],
+    holidays: US_HOLIDAYS });
+  assert.deepEqual(dayOffInfo('2026-12-30', s), { name: 'Vacation' });
+  assert.deepEqual(dayOffInfo('2026-12-07', s), { name: '' });
+  assert.equal(dayOffInfo('2026-12-08', s), null);
+  assert.equal(isWorkDate('2026-11-26', s), false); // Thanksgiving
+  assert.equal(isWorkDate('2026-11-27', s), false); // day after
+  assert.equal(isWorkDate('2026-11-25', s), true);
+  assert.equal(nextWorkday('2026-12-24', s), '2027-01-04'); // Christmas Eve/Day, weekend, vacation, New Year's
+});
+
+test('weekday holiday rules land on the right dates', () => {
+  const thanks = US_HOLIDAYS.find((h) => h.name === 'Thanksgiving');
+  const after = US_HOLIDAYS.find((h) => h.name === 'Day after Thanksgiving');
+  const memorial = US_HOLIDAYS.find((h) => h.name === 'Memorial Day');
+  assert.equal(holidayDate(thanks, 2024), '2024-11-28');
+  assert.equal(holidayDate(after, 2024), '2024-11-29'); // Nov 1 2024 is a Friday: still the day after Thursday
+  assert.equal(holidayDate(memorial, 2026), '2026-05-25');
+  assert.equal(holidayDate({ kind: 'date', month: 2, day: 30 }, 2026), null);
+});
+
+test('a day off keeps Home on top all day and skips work-days-only Daily tasks', () => {
+  const s = { ...S, daysOff: [{ start: '2026-11-04', end: '2026-11-04', name: 'PTO' }] };
+  const st = scheduleState(cst('2026-11-04', '10:00'), s);
+  assert.equal(st.mode, 'home');
+  assert.equal(st.isWorkday, false);
+  assert.deepEqual(st.dayOff, { name: 'PTO' });
+  assert.equal(st.workDate, '2026-11-05');
+  const daily = [{ id: 'd', repeat: { days: 'work' }, sortKey: 1 }];
+  assert.deepEqual(dailyForDay(daily, '2026-11-04', { timeZone: S.timezone, workDays: S.workDays, settings: normalizeSettings(s) }), []);
+  assert.equal(dailyForDay(daily, '2026-11-05', { timeZone: S.timezone, workDays: S.workDays, settings: normalizeSettings(s) }).length, 1);
+});
+
+test('a timer left running stops at the end of the next real work day', () => {
+  const s = { ...S, daysOff: [{ start: '2026-11-04', end: '2026-11-05' }] };
+  const at = autoStopAt({ startedAt: cst('2026-11-03', '18:00').toISOString() }, s, S.timezone);
+  assert.equal(at.toISOString(), cst('2026-11-06', '17:00').toISOString());
+});
+
+test('your own lists: tidied, own section below Work and Home, per-list options', () => {
+  const s = normalizeSettings({ categories: [
+    { id: 'c-side01', name: ' Side  projects ', color: '#123456', timers: false, daily: true },
+    { id: 'c-dup', name: 'x' },                         // bad id: dropped
+    { id: 'c-work99', name: 'Work' },                   // reserved name: dropped
+    { id: 'c-side01', name: 'Again' },                  // repeat id: dropped
+  ] });
+  assert.deepEqual(s.categories, [{ id: 'c-side01', name: 'Side projects', color: '#123456', timers: false, daily: true }]);
+  const cats = s.categories;
+  assert.equal(contextLabel('c-side01', cats), 'Side projects');
+  assert.equal(contextLabel('c-gone01', cats), 'Needs sorting');
+  assert.equal(listHasTimers('c-side01', cats), false);
+  assert.equal(listHasDaily('c-side01', cats), true);
+  assert.equal(listHasTimers('app', cats), false);
+  assert.equal(listHasTimers('work', cats), true);
+  const st = scheduleState(cst('2026-11-02', '10:00'), S);
+  const tasks = [
+    { id: 'a', context: 'c-side01', sortKey: 1 }, { id: 'b', context: 'work', sortKey: 1 },
+    { id: 'c', context: 'c-gone01', sortKey: 1 },     // its list was deleted: waits in Needs sorting
+  ];
+  const v = buildTodayView(tasks, st, { categories: cats });
+  assert.deepEqual(v.order, ['work', 'home', 'c-side01', 'app']);
+  assert.deepEqual(v['c-side01'].map((t) => t.id), ['a']);
+  assert.deepEqual(v.unsorted.map((t) => t.id), ['c']);
+});
+
+test('folded subtasks: only High priority and due-soon/overdue open ones show', () => {
+  const subs = [
+    { id: '1', title: 'plain', done: false, archived: false, dueDate: null, priority: 'normal' },
+    { id: '2', title: 'high', done: false, archived: false, dueDate: null, priority: 'high' },
+    { id: '3', title: 'soon', done: false, archived: false, dueDate: '2026-11-04', priority: 'normal' },
+    { id: '4', title: 'late', done: false, archived: false, dueDate: '2026-10-30', priority: 'normal' },
+    { id: '5', title: 'far', done: false, archived: false, dueDate: '2026-12-30', priority: 'normal' },
+    { id: '6', title: 'done high', done: true, archived: false, dueDate: null, priority: 'high' },
+    { id: '7', title: 'archived', done: true, archived: true, dueDate: null, priority: 'high' },
+  ];
+  const ids = (o) => subtasksToShow(subs, { today: '2026-11-02', dueSoonDays: 3, ...o }).map((s) => s.id);
+  assert.deepEqual(ids({}), ['2', '3', '4']);
+  assert.deepEqual(ids({ expanded: true }), ['1', '2', '3', '4', '5', '6']);
+});

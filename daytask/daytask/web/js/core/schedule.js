@@ -1,9 +1,10 @@
 // Pure scheduling rules. No I/O here, so every rule is unit-tested in tests/.
-import { normalizeCategories } from '../integrations/granola/notes.js';
+import { normalizeNoteCategories } from '../integrations/granola/notes.js';
 import { addDays, localParts, weekdayOf } from './dates.js';
 import { normalizeColors } from './colors.js';
 import { isDaily, dailyShowsToday, dailyDoneToday } from './daily.js';
 import { isOpenSubtask, cleanStatus, COMMON_STATUSES } from './subtasks.js';
+import { isHex } from './colors.js';
 export { dailyDoneToday };
 
 export const DEFAULT_SETTINGS = Object.freeze({
@@ -12,19 +13,25 @@ export const DEFAULT_SETTINGS = Object.freeze({
   workDays: [1, 2, 3, 4, 5], // 0 = Sunday
   timezone: null,            // null = this device's time zone
   granolaAliases: ['Derrick'],
+  skylightLists: [],         // Skylight list names to pull along with your chores (Import > Skylight)
+  skylightAutoPull: true,    // pull from Skylight each time the app opens
   dueSoonDays: 3,            // remind this many days before a due date (0 = only on the day)
   calendarMode: 'due-only',  // 'due-only' | 'until-due'
   theme: 'auto',             // 'auto' (follow the device) | 'light' | 'dark'
   dueBannerStart: 'open',    // due-soon banner when the app opens: 'open' | 'hidden' (until Show)
   statusList: [...COMMON_STATUSES], // the statuses offered first in every Status box; empty = only ones in use
   extendPromptMinutes: 15,   // "Extend day" button appears this long before work ends
-  extendVisibleMinutes: 15,  // ...and stays this long before lists switch to Home on their own
+  extendAfterMinutes: 0,     // ...and stays up this long after work ends; when it goes, lists switch to Home
   extendDefaultMinutes: 30,  // default time the button adds
   homeOnTopAt: 'button',     // 'button': Home goes on top when the Extend day button goes away
                              // 'workEnd': Home goes on top when work hours end; the button stays up
                              //            its usual time and pressing it puts Work back on top
   workExtension: null,       // today's extension: { date, endTime: 'HH:MM', ended: bool }
   colors: {},                // custom colours by key (see core/colors.js); missing = default
+  categories: [],            // your own lists besides Work, Home and App: [{ id, name, color, timers, daily }]
+  daysOff: [],               // days you're not working: [{ start, end, name }] (one day: start = end)
+  holidays: [],              // yearly days off: [{ name, month, kind: 'date', day }] or
+                             //                  [{ name, month, kind: 'weekday', nth: 1-4 | -1 (last), weekday: 0-6 }]
   noteCategories: [],        // meeting-note categories: [{ id, name }], in the order you set
 });
 
@@ -55,6 +62,10 @@ export function normalizeSettings(raw = {}) {
     : [...DEFAULT_SETTINGS.workDays];
   if (!Array.isArray(s.granolaAliases)) s.granolaAliases = [...DEFAULT_SETTINGS.granolaAliases];
   s.granolaAliases = s.granolaAliases.map((a) => String(a).trim()).filter(Boolean);
+  s.skylightLists = Array.isArray(s.skylightLists)
+    ? [...new Set(s.skylightLists.map((l) => String(l).trim()).filter(Boolean))].slice(0, 20)
+    : [];
+  s.skylightAutoPull = s.skylightAutoPull !== false;
   const soon = Math.round(Number(s.dueSoonDays));
   s.dueSoonDays = Number.isFinite(soon) ? Math.min(30, Math.max(0, soon)) : DEFAULT_SETTINGS.dueSoonDays;
   if (!['due-only', 'until-due'].includes(s.calendarMode)) s.calendarMode = DEFAULT_SETTINGS.calendarMode;
@@ -65,26 +76,205 @@ export function normalizeSettings(raw = {}) {
   s.statusList = normalizeStatusList(Array.isArray(s.statusList) ? s.statusList : DEFAULT_SETTINGS.statusList);
   const mins = (v, lo, hi, d) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
   s.extendPromptMinutes = mins(s.extendPromptMinutes, 1, 120, DEFAULT_SETTINGS.extendPromptMinutes);
-  s.extendVisibleMinutes = mins(s.extendVisibleMinutes, 1, 240, DEFAULT_SETTINGS.extendVisibleMinutes);
+  // Until v1.11 this was extendVisibleMinutes, counted from when the button appeared: convert it
+  // so the switch time stays where it was (appears 15 before, up 15 -> 0 minutes after work ends).
+  const r = raw || {};
+  if (r.extendAfterMinutes == null && r.extendVisibleMinutes != null) {
+    s.extendAfterMinutes = Number(r.extendVisibleMinutes) - s.extendPromptMinutes;
+  }
+  s.extendAfterMinutes = mins(s.extendAfterMinutes, 0, 240, DEFAULT_SETTINGS.extendAfterMinutes);
+  delete s.extendVisibleMinutes;
   s.extendDefaultMinutes = mins(s.extendDefaultMinutes, 5, 480, DEFAULT_SETTINGS.extendDefaultMinutes);
   const x = s.workExtension;
   s.workExtension = x && /^\d{4}-\d{2}-\d{2}$/.test(x.date) && HHMM.test(x.endTime)
     ? { date: x.date, endTime: x.endTime, ended: !!x.ended } : null;
   s.colors = normalizeColors(s.colors);
-  s.noteCategories = normalizeCategories(s.noteCategories);
+  s.categories = normalizeCategories(s.categories);
+  s.daysOff = normalizeDaysOff(s.daysOff);
+  s.holidays = normalizeHolidays(s.holidays);
+  s.noteCategories = normalizeNoteCategories(s.noteCategories);
   return s;
+}
+
+// ---------------------------------------------------------------- your own lists (categories)
+// Work and Home follow your work hours and App is for ideas for this app; these are fixed.
+// You can add more lists in Settings. Each gets an id like 'c-k3x9q2' (what's stored on the
+// task as its context), a name, a colour, and whether its tasks get timers and Daily/Repeats.
+export const MAX_CATEGORIES = 12;
+export const MAX_CATEGORY_NAME = 30;
+export const CATEGORY_ID = /^c-[a-z0-9]{4,16}$/;
+const CATEGORY_PALETTE = ['#B7791F', '#6B46C1', '#C05621', '#2B6CB0', '#9C4221', '#276749', '#97266D', '#4A5568'];
+const RESERVED_NAMES = ['work', 'home', 'app', 'needs sorting', 'daily'];
+
+export function newCategoryId() {
+  // Random letters and digits. (crypto.randomUUID only exists on https pages, so fall back to Math.random.)
+  const r = globalThis.crypto?.randomUUID?.().replace(/-/g, '') ?? `${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
+  return `c-${r.slice(0, 10).toLowerCase()}`;
+}
+
+function normalizeCategories(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const ids = new Set();
+  const names = new Set(RESERVED_NAMES);
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const id = String(raw.id || '');
+    const name = String(raw.name ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_CATEGORY_NAME);
+    if (!CATEGORY_ID.test(id) || ids.has(id) || !name || names.has(name.toLowerCase())) continue;
+    ids.add(id); names.add(name.toLowerCase());
+    out.push({
+      id, name,
+      color: isHex(raw.color) ? raw.color.toUpperCase() : CATEGORY_PALETTE[out.length % CATEGORY_PALETTE.length],
+      timers: raw.timers !== false,  // default on, like Work and Home
+      daily: raw.daily !== false,
+    });
+    if (out.length === MAX_CATEGORIES) break;
+  }
+  return out;
+}
+
+/** A colour for the next new list, different from the ones already used where possible. */
+export function nextCategoryColor(categories) {
+  const used = new Set((categories || []).map((c) => c.color));
+  return CATEGORY_PALETTE.find((c) => !used.has(c)) || CATEGORY_PALETTE[(categories || []).length % CATEGORY_PALETTE.length];
+}
+
+export const findCategory = (ctx, categories) => (Array.isArray(categories) ? categories.find((c) => c.id === ctx) : null) || null;
+
+/** Every list a task can be in, in the order they're offered: Work, Home, your lists, App. */
+export function allContexts(categories) {
+  return ['work', 'home', ...(categories || []).map((c) => c.id), 'app'];
+}
+
+/** Whether tasks in this list can have timers. App never does; your lists do if you ticked Timers. */
+export function listHasTimers(ctx, categories) {
+  if (ctx === 'app') return false;
+  const c = findCategory(ctx, categories);
+  return c ? c.timers : true;
+}
+
+/** Whether tasks in this list can repeat (Daily). App never does; your lists do if you ticked Daily. */
+export function listHasDaily(ctx, categories) {
+  if (ctx === 'app') return false;
+  const c = findCategory(ctx, categories);
+  return c ? c.daily : true;
+}
+
+// ---------------------------------------------------------------- days off
+// One-off days (or a run of days, like a vacation) and yearly holidays. On a day off the
+// app treats the day like a weekend: Home stays on top all day and Work waits for the next work day.
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+const cleanName = (v) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
+
+function normalizeDaysOff(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const raw of list) {
+    if (!raw || !YMD_RE.test(raw.start)) continue;
+    let end = YMD_RE.test(raw.end) ? raw.end : raw.start;
+    if (end < raw.start) end = raw.start;
+    out.push({ start: raw.start, end, name: cleanName(raw.name) });
+  }
+  const seen = new Set();
+  return out
+    .sort((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end))
+    .filter((d) => { const k = `${d.start}|${d.end}`; if (seen.has(k)) return false; seen.add(k); return true; })
+    .slice(0, 300);
+}
+
+function normalizeHolidays(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const int = (v) => Math.round(Number(v));
+  for (const raw of list) {
+    if (!raw) continue;
+    const month = int(raw.month);
+    if (!(month >= 1 && month <= 12)) continue;
+    const name = cleanName(raw.name);
+    if (raw.kind === 'weekday') {
+      const nth = int(raw.nth), weekday = int(raw.weekday);
+      if (![1, 2, 3, 4, -1].includes(nth) || !(weekday >= 0 && weekday <= 6)) continue;
+      const plusDays = int(raw.plusDays) === 1 ? 1 : 0; // 1 = the day after (e.g. the day after Thanksgiving)
+      out.push({ name, month, kind: 'weekday', nth, weekday, ...(plusDays ? { plusDays } : {}) });
+    } else {
+      const day = int(raw.day);
+      if (!(day >= 1 && day <= 31)) continue;
+      out.push({ name, month, kind: 'date', day });
+    }
+    if (out.length === 60) break;
+  }
+  return out;
+}
+
+const pad2 = (n) => String(n).padStart(2, '0');
+const daysInMonth = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+
+/** The date a yearly holiday falls on in `year` (null if, say, Feb 30). */
+export function holidayDate(h, year) {
+  if (h.plusDays) { const d = holidayDate({ ...h, plusDays: 0 }, year); return d ? addDays(d, h.plusDays) : null; }
+  if (h.kind === 'date') return h.day <= daysInMonth(year, h.month) ? `${year}-${pad2(h.month)}-${pad2(h.day)}` : null;
+  const first = `${year}-${pad2(h.month)}-01`;
+  const firstWd = weekdayOf(first);
+  if (h.nth === -1) {
+    const lastDay = daysInMonth(year, h.month);
+    const lastWd = weekdayOf(`${year}-${pad2(h.month)}-${pad2(lastDay)}`);
+    return `${year}-${pad2(h.month)}-${pad2(lastDay - ((lastWd - h.weekday + 7) % 7))}`;
+  }
+  const day = 1 + ((h.weekday - firstWd + 7) % 7) + (h.nth - 1) * 7;
+  return day <= daysInMonth(year, h.month) ? `${year}-${pad2(h.month)}-${pad2(day)}` : null;
+}
+
+/** Plain-English rule for a yearly holiday, e.g. "Every Jul 4" or "4th Thursday of November". */
+export function holidayRule(h) {
+  const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  if (h.kind === 'date') return `Every ${months[h.month - 1]} ${h.day}`;
+  const nth = { 1: '1st', 2: '2nd', 3: '3rd', 4: '4th', '-1': 'Last' }[h.nth];
+  return `${h.plusDays ? 'Day after the ' : ''}${h.plusDays ? nth.toLowerCase() : nth} ${days[h.weekday]} of ${months[h.month - 1]}`;
+}
+
+/** Common US holidays, offered as a one-tap starting point in Settings. */
+export const US_HOLIDAYS = [
+  { name: "New Year's Day", month: 1, kind: 'date', day: 1 },
+  { name: 'Memorial Day', month: 5, kind: 'weekday', nth: -1, weekday: 1 },
+  { name: 'Independence Day', month: 7, kind: 'date', day: 4 },
+  { name: 'Labor Day', month: 9, kind: 'weekday', nth: 1, weekday: 1 },
+  { name: 'Thanksgiving', month: 11, kind: 'weekday', nth: 4, weekday: 4 },
+  { name: 'Day after Thanksgiving', month: 11, kind: 'weekday', nth: 4, weekday: 4, plusDays: 1 },
+  { name: 'Christmas Eve', month: 12, kind: 'date', day: 24 },
+  { name: 'Christmas Day', month: 12, kind: 'date', day: 25 },
+];
+
+/** Why `ymd` is a day off, or null. Returns { name } ('' when you didn't name it). */
+export function dayOffInfo(ymd, settings) {
+  const s = settings || {};
+  for (const d of s.daysOff || []) if (ymd >= d.start && ymd <= d.end) return { name: d.name || '' };
+  const year = Number(ymd.slice(0, 4));
+  for (const h of s.holidays || []) {
+    if (holidayDate(h, year) === ymd) return { name: h.name || '' };
+  }
+  return null;
+}
+
+/** A work day: one of your work days in Settings, and not a day off. */
+export function isWorkDate(ymd, settings) {
+  const s = settings || {};
+  return (s.workDays || []).includes(weekdayOf(ymd)) && !dayOffInfo(ymd, s);
 }
 
 export function resolveTimeZone(settings) {
   return settings.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
 
-export function nextWorkday(ymd, workDays) {
-  for (let i = 1; i <= 7; i++) {
+export function nextWorkday(ymd, settingsOrWorkDays) {
+  const s = Array.isArray(settingsOrWorkDays) ? { workDays: settingsOrWorkDays } : settingsOrWorkDays;
+  if (!s.workDays?.length) return addDays(ymd, 1); // no work days configured
+  for (let i = 1; i <= 400; i++) { // long enough to get past any vacation
     const d = addDays(ymd, i);
-    if (workDays.includes(weekdayOf(d))) return d;
+    if (isWorkDate(d, s)) return d;
   }
-  return addDays(ymd, 1); // no work days configured
+  return addDays(ymd, 1); // every day for a year is off
 }
 
 /**
@@ -102,8 +292,8 @@ const toHHMM = (min) => { const m = Math.max(0, Math.min(23 * 60 + 59, Math.roun
  *  workDate   the date unfinished work tasks belong to: today until work ends, then the next work day
  *  workEnd    today's end of work: the setting, or the extended time if the day was extended
  *  switchAt   when the lists actually switch to Home today: the "Extend day" button appears
- *             extendPromptMinutes before workEnd and stays extendVisibleMinutes; when it goes, Home
- *             goes on top. With the two equal that's exactly workEnd. Ending a day early switches at once.
+ *             extendPromptMinutes before workEnd and stays up until extendAfterMinutes after it; when
+ *             it goes, Home goes on top. With 0 that's exactly workEnd. Ending a day early switches at once.
  *  homeEarly  homeOnTopAt 'workEnd' and work hours have ended but the button is still up: Home is
  *             already on top (mode 'home') while the work day itself stays open until switchAt
  *  showExtend whether the "Extend day" button is up right now
@@ -114,11 +304,12 @@ const toHHMM = (min) => { const m = Math.max(0, Math.min(23 * 60 + 59, Math.roun
 export function scheduleState(instant, settings) {
   const s = normalizeSettings(settings);
   const now = localParts(instant, resolveTimeZone(s));
-  const isWorkday = s.workDays.includes(now.weekday);
+  const dayOff = dayOffInfo(now.date, s);
+  const isWorkday = s.workDays.includes(now.weekday) && !dayOff;
   const ext = s.workExtension && s.workExtension.date === now.date ? s.workExtension : null;
   const workEnd = ext ? ext.endTime : s.workEnd;
   const promptAt = toMin(workEnd) - s.extendPromptMinutes;
-  const switchMin = ext?.ended ? toMin(workEnd) : promptAt + s.extendVisibleMinutes;
+  const switchMin = ext?.ended ? toMin(workEnd) : toMin(workEnd) + s.extendAfterMinutes;
   const switchAt = switchMin >= 24 * 60 ? '24:00' : toHHMM(switchMin);
   const t = toMin(now.time);
   const isWorkTime = isWorkday && now.time >= s.workStart && now.time < switchAt;
@@ -132,7 +323,8 @@ export function scheduleState(instant, settings) {
     beforeWork: isWorkday && now.time < s.workStart,
     workDayOver: isWorkday && now.time >= switchAt, // today's work day has ended (lists switched to Home)
     mode: isWorkTime && !homeEarly ? 'work' : 'home',
-    workDate: workDayStillOpen ? now.date : nextWorkday(now.date, s.workDays),
+    workDate: workDayStillOpen ? now.date : nextWorkday(now.date, s),
+    dayOff,      // { name } when today is one of your days off or holidays, else null
     workEnd,
     switchAt,
     extended: !!ext && !ext.ended,
@@ -293,24 +485,36 @@ export function renormalizeKeys(orderedTasks) {
  * During work hours Work comes first; otherwise Home does. Within each list,
  * carried-over tasks are pinned to the top.
  */
-export function buildTodayView(tasks, state, { includeNotStarted = false } = {}) {
+export function buildTodayView(tasks, state, { includeNotStarted = false, categories = [] } = {}) {
   // The Calendar passes includeNotStarted: a day's list there includes tasks starting that day.
   const started = (t) => includeNotStarted || hasStarted(t, state.today);
+  const customIds = categories.map((c) => c.id);
+  // A task in a list that no longer exists (deleted on another device) waits in Needs sorting.
+  const known = new Set(['work', 'home', 'app', ...customIds]);
+  const ctxOf = (t) => (known.has(t.context) ? t.context : null);
   const open = tasks.filter((t) => !t.completedAt && !isDaily(t) && started(t));
   const later = tasks.filter((t) => !t.completedAt && !isDaily(t) && !started(t));
   // Daily tasks: their own section at the top of Work / Home, checked ones stay (crossed off) for the day.
   const daily = tasks.filter((t) => !t.completedAt && dailyShowsToday(t, state)).sort(bySortKey);
+  // Skylight tasks in Home: their own block between Daily and the rest, in your order. Overdue ones
+  // stay in it (not pinned with Home's carried-over tasks).
+  const isSky = (t) => t.source === 'skylight' && t.context === 'home';
   return {
     startsLater: later.sort((a, b) => a.startDate.localeCompare(b.startDate) || bySortKey(a, b)),
-    // App (ideas and updates for this app) always comes after Work and Home.
-    order: state.mode === 'work' ? ['work', 'home', 'app'] : ['home', 'work', 'app'],
-    dailyWork: daily.filter((t) => t.context === 'work'),
-    dailyHome: daily.filter((t) => t.context === 'home' || !t.context),
+    // Your own lists come after Work and Home (in the order set in Settings); App always comes last.
+    order: [...(state.mode === 'work' ? ['work', 'home'] : ['home', 'work']), ...customIds, 'app'],
+    dailyWork: daily.filter((t) => ctxOf(t) === 'work'),
+    dailyHome: daily.filter((t) => ctxOf(t) === 'home' || !ctxOf(t)),
+    dailyFor: (key) => (key === 'work' ? daily.filter((t) => ctxOf(t) === 'work')
+      : key === 'home' ? daily.filter((t) => ctxOf(t) === 'home' || !ctxOf(t))
+        : daily.filter((t) => ctxOf(t) === key)),
     dailyDone: (list) => list.filter((t) => dailyDoneToday(t, state.today)).length,
     work: listOrder(open.filter((t) => t.context === 'work'), state),
-    home: listOrder(open.filter((t) => t.context === 'home'), state),
+    home: listOrder(open.filter((t) => t.context === 'home' && !isSky(t)), state),
+    skylightHome: open.filter(isSky).sort(bySortKey),
     app: listOrder(open.filter((t) => t.context === 'app'), state),
-    unsorted: listOrder(open.filter((t) => !t.context), state),
+    ...Object.fromEntries(customIds.map((id) => [id, listOrder(open.filter((t) => t.context === id), state)])),
+    unsorted: listOrder(open.filter((t) => !ctxOf(t)), state),
     done: tasks.filter((t) => t.completedAt && t.completedOn === state.today)
       .sort((a, b) => String(b.completedAt).localeCompare(String(a.completedAt))),
   };
@@ -384,11 +588,12 @@ export function workComesBack(prev, next, instant) {
  * Daily tasks the Calendar shows on `day`: every day they repeat (all days, or the work
  * days in settings), from the day they were added (or their start date) onward.
  */
-export function dailyForDay(tasks, day, { timeZone, workDays }) {
-  const wd = weekdayOf(day);
+export function dailyForDay(tasks, day, { timeZone, workDays, settings = null }) {
+  // With settings, days off count too (a "work days only" daily task skips your days off).
+  const workDay = settings ? isWorkDate(day, settings) : workDays.includes(weekdayOf(day));
   return tasks.filter((t) => {
     if (t.completedAt || !isDaily(t)) return false;
-    if (t.repeat.days === 'work' && !workDays.includes(wd)) return false;
+    if (t.repeat.days === 'work' && !workDay) return false;
     const first = t.startDate || (t.createdAt ? localParts(new Date(t.createdAt), timeZone).date : null);
     return !first || day >= first;
   }).sort(bySortKey);
@@ -399,7 +604,7 @@ export function switchMinutesFor(day, settings) {
   const s = normalizeSettings(settings);
   const ext = s.workExtension && s.workExtension.date === day ? s.workExtension : null;
   const workEnd = ext ? ext.endTime : s.workEnd;
-  const switchMin = ext?.ended ? toMin(workEnd) : toMin(workEnd) - s.extendPromptMinutes + s.extendVisibleMinutes;
+  const switchMin = ext?.ended ? toMin(workEnd) : toMin(workEnd) + s.extendAfterMinutes;
   return Math.min(switchMin, 24 * 60);
 }
 
@@ -419,4 +624,18 @@ export function collapsedAfterFlip(collapsed, prevMode, mode) {
 /** The App list: ideas and updates for this app. Same as other tasks, minus timers and Repeats. */
 export const isAppTask = (t) => t?.context === 'app';
 export const CONTEXTS = ['work', 'home', 'app'];
-export const contextLabel = (c) => ({ work: 'Work', home: 'Home', app: 'App' }[c] || 'Needs sorting');
+export const contextLabel = (c, categories = []) =>
+  ({ work: 'Work', home: 'Home', app: 'App' }[c] || findCategory(c, categories)?.name || 'Needs sorting');
+
+// ---------------------------------------------------------------- folded subtasks
+/**
+ * Which subtasks show under a task on the list. A task starts folded: only open subtasks that
+ * are High priority, overdue, due today or inside the due-soon window show. Unfolded: all of
+ * them (except archived ones, which are never listed).
+ */
+export function subtasksToShow(subtasks, { expanded = false, today, dueSoonDays }) {
+  const live = (subtasks || []).filter((s) => !s.archived);
+  if (expanded) return live;
+  return live.filter((s) => isOpenSubtask(s)
+    && (s.priority === 'high' || ['overdue', 'today', 'soon'].includes(dueStatus(s, today, dueSoonDays).level)));
+}

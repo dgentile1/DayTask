@@ -4,6 +4,8 @@ Run: cd tests/e2e && pip install playwright && playwright install chromium && py
 import json, uuid, re, sys, os, shutil, threading, functools
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from playwright.sync_api import sync_playwright
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from settings_popups import settings_aware  # Settings fields live in popups
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(HERE, '..', '..', 'web')
@@ -84,7 +86,7 @@ def row(title):
     return r[0] if r else None
 
 def open_app(ctx, name):
-    pg = ctx.new_page()
+    pg = settings_aware(ctx.new_page())
     pg.clock.set_fixed_time(MON_10)
     pg.on('pageerror', lambda e: errors.append(f'{name}: {e}'))
     pg.expose_function('__db', handle)

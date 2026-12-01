@@ -87,7 +87,7 @@ export function latestGranolaUpdate(notes) {
 }
 
 /** Settings' category list, tidied: names trimmed, no blanks or repeats, ids kept stable. */
-export function normalizeCategories(list) {
+export function normalizeNoteCategories(list) {
   if (!Array.isArray(list)) return [];
   const out = [];
   const ids = new Set();

@@ -1,4 +1,4 @@
--- Run once in Supabase (SQL Editor -> New query -> Run).
+-- Run once in Supabase (SQL Editor -> New query -> Run), after 011_skylight_source.sql.
 -- Meeting notes: Granola's enhanced notes, pulled by the desktop app, kept to read later.
 -- Categories live in user_settings (settings.noteCategories); category_id refers to one of them.
 create table if not exists public.meeting_notes (

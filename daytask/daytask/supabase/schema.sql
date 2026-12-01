@@ -14,11 +14,11 @@ create table if not exists public.tasks (
   start_date    date,                                       -- optional: joins the Tasks list on this day
   repeat        jsonb,                                      -- daily tasks: {days, doneOn, subsOn}; null = one-off
   priority      text not null default 'normal' check (priority in ('high', 'normal')),
-  context       text constraint tasks_context_check check (context in ('work', 'home', 'app')), -- null = needs sorting (imports)
+  context       text constraint tasks_context_check check (context in ('work', 'home', 'app') or context ~ '^c-[a-z0-9]{4,16}$'), -- null = needs sorting (imports); c-... = one of your own lists
   sort_key      double precision not null,
   completed_at  timestamptz,
   completed_on  date,                                       -- local date it was completed
-  source        text not null default 'manual' check (source in ('manual', 'granola')),
+  source        text not null default 'manual' constraint tasks_source_check check (source in ('manual', 'granola', 'skylight')),
   source_ref    text,
   subtasks      jsonb not null default '[]'::jsonb,         -- checklist [{id, title, done}]
   created_at    timestamptz not null default now(),
@@ -85,7 +85,7 @@ create table if not exists public.time_entries (
   task_id     uuid,                       -- no foreign key: history stays if a task is deleted
   subtask_id  text,                       -- set: a subtask's own time (not added to its task's)
   title       text not null default '',   -- task name when logged
-  context     text check (context in ('work', 'home')),
+  context     text constraint time_entries_context_check check (context in ('work', 'home', 'app') or context ~ '^c-[a-z0-9]{4,16}$'),
   day         date not null,              -- local day the time counts toward
   started_at  timestamptz,
   ended_at    timestamptz,                -- null while a timer is running
@@ -109,11 +109,15 @@ do $$ begin
 exception when duplicate_object then null; end $$;
 alter table public.time_entries add column if not exists subtask_id text;
 
--- App list (also migrations/009_app_list.sql): existing databases.
+-- App list (009_app_list.sql) and your own lists (010_lists_and_days_off.sql): existing databases.
 alter table public.tasks drop constraint if exists tasks_context_check;
-alter table public.tasks add constraint tasks_context_check check (context in ('work', 'home', 'app'));
+alter table public.tasks add constraint tasks_context_check
+  check (context in ('work', 'home', 'app') or context ~ '^c-[a-z0-9]{4,16}$');
+alter table public.time_entries drop constraint if exists time_entries_context_check;
+alter table public.time_entries add constraint time_entries_context_check
+  check (context in ('work', 'home', 'app') or context ~ '^c-[a-z0-9]{4,16}$');
 
--- Meeting notes (also migrations/010_meeting_notes.sql).
+-- Meeting notes (also migrations/012_meeting_notes.sql).
 create table if not exists public.meeting_notes (
   id                  uuid primary key default gen_random_uuid(),
   user_id             uuid not null default auth.uid() references auth.users(id) on delete cascade,
@@ -146,5 +150,5 @@ do $$ begin
   alter publication supabase_realtime add table public.meeting_notes;
 exception when duplicate_object then null; end $$;
 
--- Note edits (also migrations/011_note_edits.sql).
+-- Note edits (also migrations/013_note_edits.sql).
 alter table public.meeting_notes add column if not exists edited_summary text; -- your edits; null = not edited

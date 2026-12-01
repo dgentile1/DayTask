@@ -1,0 +1,340 @@
+// Skylight Calendar reader, used by the `skylight` Edge Function (index.ts).
+//
+// Skylight has no official public API. This talks to the same private API the Skylight
+// phone app uses (app.ourskylight.com, JSON:API style responses), so it can break if
+// Skylight changes it. Everything that depends on Skylight's response shapes is in this
+// file, and fetch is injected so tests/skylight.test.js can run it against fake responses.
+//
+// Plain JavaScript (no Deno or Node APIs) so both the Edge Function and the tests can load it.
+
+export const SKYLIGHT_BASE = 'https://app.ourskylight.com';
+
+/** Chores due this many days back (overdue one-time chores) through this many days ahead. */
+export const LOOKBACK_DAYS = 90;
+export const LOOKAHEAD_DAYS = 30;
+
+const DONE = new Set(['complete', 'completed', 'done', 'checked']);
+const norm = (s) => String(s ?? '').trim().toLowerCase();
+
+function addDaysYmd(ymd, n) {
+  const d = new Date(`${ymd}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+const isDone = (a = {}) => DONE.has(norm(a.status)) || a.completed === true || !!a.completed_at;
+const ymd = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v) ? v.slice(0, 10) : null);
+
+/** The person (category) a chore is assigned to, whichever way the response says it. */
+function choreCategoryIds(chore) {
+  const rel = chore.relationships?.category?.data ?? chore.relationships?.categories?.data;
+  const ids = (Array.isArray(rel) ? rel : rel ? [rel] : []).map((r) => String(r.id));
+  const a = chore.attributes || {};
+  if (a.category_id != null) ids.push(String(a.category_id));
+  if (Array.isArray(a.category_ids)) ids.push(...a.category_ids.map(String));
+  return [...new Set(ids)];
+}
+
+/**
+ * Picks the chores to import from Skylight's chore list. Pure, so it's unit-tested.
+ * - Only chores assigned to one of `personIds`, and not checked off.
+ * - One-time chores: included even if overdue.
+ * - Repeating chores: only the next unfinished one from today on, so a daily chore
+ *   doesn't turn into dozens of tasks.
+ */
+export function pickChores(chores, personIds, personNames, today) {
+  const wanted = new Set(personIds.map(String));
+  const out = new Map(); // key -> item (repeating chores collapse to one key)
+  for (const c of chores || []) {
+    const a = c.attributes || {};
+    const who = choreCategoryIds(c).find((id) => wanted.has(id));
+    if (!who || isDone(a)) continue;
+    const title = String(a.summary ?? a.title ?? a.label ?? '').trim();
+    if (!title) continue;
+    const due = ymd(a.start ?? a.date ?? a.due_date);
+    const repeating = !!(a.recurring || a.recurrence_set || a.rrule);
+    if (repeating && due && due < today) continue;
+    const key = repeating ? `r:${c.id}` : `c:${c.id}:${due || ''}`;
+    const prev = out.get(key);
+    if (prev && prev.dueDate && due && prev.dueDate <= due) continue;
+    out.set(key, {
+      ref: `skylight:chore:${c.id}:${due || 'none'}`,
+      kind: 'chore',
+      title,
+      dueDate: due,
+      person: personNames[who] || '',
+      list: null,
+      repeating,
+    });
+  }
+  return [...out.values()].sort((x, y) => (x.dueDate || '9999').localeCompare(y.dueDate || '9999') || x.title.localeCompare(y.title));
+}
+
+/** Unfinished items from one Skylight list response (`included` list_item records, or a plain array). */
+export function pickListItems(listName, listResponse) {
+  const pool = Array.isArray(listResponse?.data) ? listResponse.data : (listResponse?.included || []);
+  return pool
+    .filter((r) => !r.type || /list_?item/i.test(r.type))
+    .filter((r) => !isDone(r.attributes))
+    .map((r) => ({
+      ref: `skylight:list:${r.id}`,
+      kind: 'list',
+      title: String(r.attributes?.label ?? r.attributes?.title ?? '').trim(),
+      dueDate: null,
+      person: '',
+      list: listName,
+      repeating: false,
+    }))
+    .filter((i) => i.title);
+}
+
+class SkylightError extends Error {
+  constructor(message, status = 502) { super(message); this.status = status; }
+}
+
+// ---------------------------------------------------------------- sign-in
+// Skylight retired email/password sign-in at /api/sessions (late 2026: "This version of Skylight
+// is no longer supported"). The app now signs in with OAuth 2 + PKCE: open Skylight's sign-in
+// page, post the email/password form, catch the redirect carrying a one-time code, and swap the
+// code for an access token. Values below are from community clients (pyskylight, skylight-mcp).
+
+/** Sent on every API call; Skylight refuses clients that don't say which API version they speak. */
+export const SKYLIGHT_API_VERSION = '2026-10-15';
+const OAUTH_CLIENT_ID = 'skylight-mobile';
+const OAUTH_SCOPE = 'everything';
+// Tried in order: the newest reports say only the https one is accepted; older clients used the app scheme.
+const OAUTH_REDIRECTS = ['https://ourskylight.com/welcome', 'skylight-family://welcome'];
+const BROWSER_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148';
+
+const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const randomB64 = (n) => b64url(crypto.getRandomValues(new Uint8Array(n)));
+
+async function said(r) {
+  try { const t = (await r.text()).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160); return t ? `: ${t}` : ''; } catch { return ''; }
+}
+
+/** Minimal cookie jar: the sign-in page's session cookie must come back with the form post. */
+function cookieJar() {
+  const jar = new Map();
+  return {
+    take(res) {
+      const list = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie()
+        : (res.headers.get('set-cookie') ? res.headers.get('set-cookie').split(/,(?=\s*[^;,=\s]+=)/) : []);
+      for (const c of list) {
+        const [pair] = c.split(';');
+        const i = pair.indexOf('=');
+        if (i > 0) jar.set(pair.slice(0, i).trim(), pair.slice(i + 1).trim());
+      }
+    },
+    header() { return [...jar].map(([k, v]) => `${k}=${v}`).join('; '); },
+  };
+}
+
+/**
+ * Follows redirects by hand (keeping cookies) until one points at `redirectUri`, which carries
+ * the code. Returns { code, state } or { page: final non-redirect response }.
+ */
+async function follow(fetchImpl, jar, url, init, redirectUri) {
+  let res;
+  for (let hop = 0; hop < 10; hop++) {
+    res = await fetchImpl(url, { ...init, redirect: 'manual', headers: { ...init.headers, Cookie: jar.header() } });
+    jar.take(res);
+    const loc = res.headers.get('location');
+    if (res.status < 300 || res.status >= 400 || !loc) return { page: res, url };
+    const next = new URL(loc, url);
+    if (next.href.startsWith(redirectUri)) {
+      if (next.searchParams.get('error')) {
+        throw new SkylightError(`Skylight sign-in refused: ${next.searchParams.get('error_description') || next.searchParams.get('error')}.`, 401);
+      }
+      return { code: next.searchParams.get('code'), state: next.searchParams.get('state') };
+    }
+    url = next.href;
+    init = { method: 'GET', headers: init.headers }; // a redirect after a POST becomes a GET
+  }
+  throw new SkylightError('Skylight sign-in redirected too many times.');
+}
+
+const decodeHtml = (v) => String(v ?? '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+const attr = (tag, name) => decodeHtml(tag.match(new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'))?.slice(1).find((x) => x !== undefined));
+
+/**
+ * The sign-in form on Skylight's page: where it posts, its hidden fields (CSRF token etc.),
+ * and the names of its email and password boxes. Pure, so it's unit-tested. Null if none.
+ */
+export function parseLoginForm(html) {
+  const forms = [...String(html || '').matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/gi)];
+  const f = forms.find((m) => /type\s*=\s*["']?password/i.test(m[2]));
+  if (!f) return null;
+  const inputs = [...f[2].matchAll(/<input\b[^>]*>/gi)].map((m) => m[0]);
+  const fields = {};
+  let emailField = null;
+  let passwordField = null;
+  for (const tag of inputs) {
+    const name = attr(tag, 'name');
+    const type = (attr(tag, 'type') || 'text').toLowerCase();
+    if (!name) continue;
+    if (type === 'password') { passwordField ??= name; continue; }
+    if (type === 'email' || /e-?mail|login|username/i.test(name)) { emailField ??= name; continue; }
+    if (['submit', 'button', 'image', 'reset', 'file'].includes(type)) continue;
+    if ((type === 'checkbox' || type === 'radio') && !/\schecked/i.test(tag)) continue;
+    fields[name] = attr(tag, 'value') ?? '';
+  }
+  if (!passwordField) return null;
+  return { action: attr(f[0], 'action') || '', fields, emailField: emailField || 'email', passwordField };
+}
+
+/** The message a page shows (error/alert/flash text if any, else its visible text), shortened. */
+export function pageMessage(html) {
+  const text = (h) => decodeHtml(h.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+  const src = String(html || '');
+  const flagged = [...src.matchAll(/<(\w+)\b[^>]*(?:class|role|id)\s*=\s*["'][^"']*(?:error|alert|flash|notice|invalid|warning)[^"']*["'][^>]*>([\s\S]*?)<\/\1>/gi)]
+    .map((m) => text(m[2])).filter(Boolean);
+  const out = flagged.length ? flagged.join(' / ') : text(src);
+  return out.slice(0, 200);
+}
+
+async function oauthLogin(email, password, fetchImpl, apiVersion) {
+  let lastProblem = '';
+  for (const redirectUri of OAUTH_REDIRECTS) {
+    const verifier = randomB64(64);
+    const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+    const state = randomB64(16);
+    const jar = cookieJar();
+    const headers = { 'User-Agent': BROWSER_UA, Accept: 'text/html,application/xhtml+xml', 'Skylight-Api-Version': apiVersion };
+    const authorize = `${SKYLIGHT_BASE}/oauth/authorize?${new URLSearchParams({
+      response_type: 'code', client_id: OAUTH_CLIENT_ID, redirect_uri: redirectUri, scope: OAUTH_SCOPE,
+      state, code_challenge: challenge, code_challenge_method: 'S256', prompt: 'login',
+    })}`;
+
+    // a. The sign-in page (after any redirects): its form and CSRF token.
+    const first = await follow(fetchImpl, jar, authorize, { method: 'GET', headers }, redirectUri);
+    if (!first.page) { lastProblem = 'Skylight skipped the sign-in page unexpectedly.'; continue; }
+    if (first.page.status === 400) { lastProblem = `Skylight refused the sign-in request (HTTP 400${await said(first.page)}).`; continue; }
+    const html = await first.page.text();
+    const form = parseLoginForm(html);
+    if (!form) {
+      lastProblem = `Couldn't find Skylight's sign-in form (HTTP ${first.page.status} at ${new URL(first.url).pathname}: ${pageMessage(html) || 'empty page'}).`;
+      continue;
+    }
+
+    // b. Post the form with email + password filled in; the redirects end at redirectUri?code=...
+    const fields = new URLSearchParams(form.fields);
+    fields.set(form.emailField, email);
+    fields.set(form.passwordField, password);
+    const posted = await follow(fetchImpl, jar, new URL(form.action || first.url, first.url).href, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/x-www-form-urlencoded', Origin: SKYLIGHT_BASE, Referer: first.url },
+      body: fields.toString(),
+    }, redirectUri);
+    if (!posted.code) {
+      const page = posted.page ? await posted.page.text() : '';
+      const msg = pageMessage(page);
+      const where = posted.url ? new URL(posted.url).pathname : '?';
+      const detail = `HTTP ${posted.page?.status ?? '?'} at ${where}${msg ? `: ${msg}` : ''}`;
+      if (/incorrect|invalid (email|password|login|credentials)|wrong password|doesn.t match/i.test(msg)) {
+        throw new SkylightError(`Skylight rejected the email or password (${detail}).`, 401);
+      }
+      if (/captcha|robot|verify (you|that)|turnstile/i.test(page)) {
+        throw new SkylightError(`Skylight wants a "not a robot" check, so automatic sign-in can't work (${detail}). Use the SKYLIGHT_TOKEN fallback in README "Skylight".`, 401);
+      }
+      lastProblem = `Skylight didn't finish the sign-in (${detail}; form fields sent: ${[...fields.keys()].join(', ')}).`;
+      continue;
+    }
+    if (posted.state && posted.state !== state) throw new SkylightError('Skylight sign-in returned a mismatched state; try again.');
+
+    // c. Swap the code for an access token.
+    const tok = await fetchImpl(`${SKYLIGHT_BASE}/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json', 'Skylight-Api-Version': apiVersion },
+      body: new URLSearchParams({
+        client_id: OAUTH_CLIENT_ID, grant_type: 'authorization_code', code: posted.code,
+        code_verifier: verifier, redirect_uri: redirectUri, scope: OAUTH_SCOPE,
+      }).toString(),
+    });
+    if (!tok.ok) { lastProblem = `Skylight wouldn't swap the sign-in code for a token (HTTP ${tok.status}${await said(tok)}).`; continue; }
+    const json = await tok.json();
+    if (!json.access_token) { lastProblem = 'Skylight returned no access token.'; continue; }
+    return json.access_token;
+  }
+  throw new SkylightError(`${lastProblem} If this keeps happening, see README "Skylight" for the SKYLIGHT_TOKEN fallback.`);
+}
+
+/**
+ * Logs in to Skylight and returns the unfinished items to import.
+ * @param {{email: string, password: string, people: string[], lists: string[], today: string, frame?: string,
+ *          token?: string, apiVersion?: string}} opts
+ *   token: a Skylight access token to use instead of signing in; apiVersion: overrides SKYLIGHT_API_VERSION;
+ *   people: profile names on Skylight's chore chart (e.g. ["Derrick"]); lists: Skylight list names to include;
+ *   frame: which Skylight calendar, by name or id, if the account has more than one.
+ * @param {typeof fetch} fetchImpl
+ */
+export async function fetchSkylightItems(opts, fetchImpl) {
+  const { email, password, today } = opts;
+  if (!opts.token && (!email || !password)) throw new SkylightError('Skylight email and password are not set on the server (see README).', 500);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(today || '')) throw new SkylightError('Missing today\'s date.', 400);
+  const people = (opts.people || []).map((p) => String(p).trim()).filter(Boolean);
+  const lists = (opts.lists || []).map((l) => String(l).trim()).filter(Boolean);
+
+  // 1. Log in (OAuth, like Skylight's own app), or use a token you pasted in (SKYLIGHT_TOKEN).
+  const apiVersion = opts.apiVersion || SKYLIGHT_API_VERSION;
+  const accessToken = opts.token ? String(opts.token).trim() : await oauthLogin(String(email).trim(), password, fetchImpl, apiVersion);
+  const auth = `Bearer ${accessToken}`;
+
+  const get = async (path) => {
+    const r = await fetchImpl(`${SKYLIGHT_BASE}${path}`, {
+      headers: { Authorization: auth, Accept: 'application/json', 'Skylight-Api-Version': apiVersion },
+    });
+    if (r.status === 401 && opts.token) throw new SkylightError('Skylight rejected SKYLIGHT_TOKEN. It has probably expired: copy a new one, or remove it to sign in with email and password.', 401);
+    if (!r.ok) throw new SkylightError(`Skylight request failed: ${path.replace(/\?.*/, '')} (HTTP ${r.status}${await said(r)}).`);
+    return r.json();
+  };
+
+  // 2. Which Skylight calendar ("frame").
+  const frames = (await get('/api/frames')).data || [];
+  if (!frames.length) throw new SkylightError('No Skylight calendar found on this account.', 404);
+  let frame = frames[0];
+  if (opts.frame) {
+    frame = frames.find((f) => String(f.id) === String(opts.frame) || norm(f.attributes?.name) === norm(opts.frame));
+    if (!frame) throw new SkylightError(`No Skylight calendar called "${opts.frame}". Found: ${frames.map((f) => f.attributes?.name || f.id).join(', ')}.`, 404);
+  }
+  const fid = encodeURIComponent(frame.id);
+
+  // 3. People on the chore chart, matched by name.
+  const cats = (await get(`/api/frames/${fid}/categories`)).data || [];
+  const personNames = {};
+  for (const c of cats) {
+    const label = String(c.attributes?.label ?? c.attributes?.name ?? '').trim();
+    if (people.some((p) => norm(p) === norm(label))) personNames[String(c.id)] = label;
+  }
+  const available = cats.map((c) => String(c.attributes?.label ?? c.attributes?.name ?? '').trim()).filter(Boolean);
+  const warnings = [];
+  if (people.length && !Object.keys(personNames).length) {
+    warnings.push(`No Skylight profile named ${people.join(' or ')}. Profiles found: ${available.join(', ') || 'none'}.`);
+  }
+
+  // 4. Chores (Skylight's chore chart / Tasks tab).
+  let items = [];
+  if (Object.keys(personNames).length) {
+    const q = new URLSearchParams({ after: addDaysYmd(today, -LOOKBACK_DAYS), before: addDaysYmd(today, LOOKAHEAD_DAYS), include_late: 'true' });
+    const chores = (await get(`/api/frames/${fid}/chores?${q}`)).data || [];
+    items = pickChores(chores, Object.keys(personNames), personNames, today);
+  }
+
+  // 5. Named lists.
+  const listsFound = [];
+  if (lists.length) {
+    const all = (await get(`/api/frames/${fid}/lists`)).data || [];
+    for (const name of lists) {
+      const l = all.find((x) => norm(x.attributes?.label ?? x.attributes?.name) === norm(name));
+      if (!l) {
+        warnings.push(`No Skylight list called "${name}". Lists found: ${all.map((x) => x.attributes?.label ?? x.attributes?.name).filter(Boolean).join(', ') || 'none'}.`);
+        continue;
+      }
+      const label = String(l.attributes?.label ?? l.attributes?.name);
+      listsFound.push(label);
+      items.push(...pickListItems(label, await get(`/api/frames/${fid}/lists/${encodeURIComponent(l.id)}`)));
+    }
+  }
+
+  return { items, people: Object.values(personNames), lists: listsFound, warnings };
+}

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  parseMcpMeetings, granolaNoteToRow, latestGranolaUpdate, normalizeCategories, categoryFromFolders, planGranolaSave,
+  parseMcpMeetings, granolaNoteToRow, latestGranolaUpdate, normalizeNoteCategories, categoryFromFolders, planGranolaSave,
   filterNotes, categoryCounts, groupNotesByMonth, localParts,
 } from '../web/js/integrations/granola/notes.js';
 import { renderMarkdown, renderInline } from '../web/js/core/markdown.js';
@@ -65,8 +65,8 @@ test('sync resumes after the newest update DayTask has, removed notes included',
 });
 
 test('categories are tidied', () => {
-  assert.deepEqual(normalizeCategories(null), []);
-  assert.deepEqual(normalizeCategories([
+  assert.deepEqual(normalizeNoteCategories(null), []);
+  assert.deepEqual(normalizeNoteCategories([
     { id: 'a', name: '  Onan  ' }, { id: 'b', name: 'onan' }, { id: 'a', name: 'Other' }, { id: '', name: 'x' }, { id: 'c', name: '  ' }, { id: 'd', name: 'Customers' },
   ]), [{ id: 'a', name: 'Onan' }, { id: 'd', name: 'Customers' }]);
 });

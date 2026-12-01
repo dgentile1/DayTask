@@ -232,6 +232,8 @@ ul.tasks { list-style: none; margin: 0; padding: 0; }
 .signin h1 { margin: 0; font-size: 1.6rem; color: var(--work-text); }
 .signin label { display: grid; gap: 4px; font-size: .9rem; color: var(--muted); }
 
+#toast[popover] { inset: auto; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); margin: 0; border: 0; overflow: visible; width: max-content; height: auto; }
+#toast:not(:popover-open)[popover] { display: block; }
 #toast {
   position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
   background: var(--ink); color: var(--paper); padding: 8px 14px; border-radius: var(--radius);
@@ -243,6 +245,13 @@ ul.tasks { list-style: none; margin: 0; padding: 0; }
 @media (prefers-reduced-motion: reduce) { .band, #toast { transition: none; } }
 
 /* Daily due-date reminder */
+.sky-error {
+  margin: 12px 14px 0; padding: 10px 12px; display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface)); border: 2px solid var(--danger); border-radius: var(--radius);
+  color: var(--ink); overflow-wrap: anywhere;
+}
+.sky-error strong { color: var(--danger); }
+.sky-error .link { font-size: 1.3em; line-height: 1; color: var(--danger); flex: none; }
 .due-banner {
   margin: 12px 14px 0; padding: 10px 12px; background: var(--soon-bg);
   border: 1px solid var(--soon); border-radius: var(--radius);
@@ -371,8 +380,32 @@ ul.subtasks { list-style: none; margin: -4px 0 0; padding: 0 12px 8px 66px; disp
 .about { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 0; font-size: .9rem; }
 .about dt { color: var(--muted); }
 .about dd { margin: 0; overflow-wrap: anywhere; }
-.settings-save { margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--line); }
-.settings-save .primary { width: 100%; padding: 10px 16px; }
+/* Settings: a button per group, each opening a popup */
+.settings-menu { display: grid; gap: 8px; }
+.settings-btn {
+  display: grid; grid-template-columns: 1fr auto; grid-template-areas: 't chev' 'd chev'; gap: 2px 10px; align-items: center;
+  text-align: left; width: 100%; padding: 12px 14px; background: var(--surface); color: var(--ink);
+  border: 1px solid var(--line); border-radius: var(--radius); font: inherit; cursor: pointer;
+}
+.settings-btn:hover { border-color: var(--muted); }
+.settings-btn .t { grid-area: t; font-weight: 700; }
+.settings-btn .d { grid-area: d; font-size: .85rem; color: var(--muted); overflow-wrap: anywhere; }
+.settings-btn .chev { grid-area: chev; font-size: 1.4rem; color: var(--muted); }
+.settings-dlg {
+  border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); padding: 0;
+  width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); box-shadow: 0 10px 40px rgba(0,0,0,.25);
+}
+.settings-dlg[open] { display: flex; flex-direction: column; }
+.settings-dlg::backdrop { background: rgba(10, 14, 18, .45); }
+.settings-dlg-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.settings-dlg-head h2 { margin: 0; font-size: 1.15rem; }
+.settings-x { font-size: 1.5rem; line-height: 1; color: var(--muted); }
+.settings-dlg-body { display: grid; gap: 10px; padding: 14px 16px; overflow-y: auto; overscroll-behavior: contain; }
+.settings-dlg-body h2 { margin: 6px 0 0; font-size: 1.05rem; display: flex; gap: 8px; align-items: center; }
+.settings-dlg-body label { display: grid; gap: 3px; font-size: .9rem; color: var(--muted); }
+.settings-dlg-body .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.settings-dlg-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); }
+.settings-dlg-foot .primary { padding: 9px 22px; }
 
 /* Start dates */
 .meta .starts { color: var(--work-text); font-weight: 700; }
@@ -425,6 +458,11 @@ ul.subtasks { list-style: none; margin: -4px 0 0; padding: 0 12px 8px 66px; disp
 }
 .daily-head .count { color: var(--muted); font-weight: 400; font-size: .82rem; }
 .task.is-daily { border-left-color: var(--daily); }
+
+/* Skylight tasks: their own block in Home, between Daily and the rest */
+.sky-block { margin-bottom: 8px; }
+.sky-head { margin: 0 14px 4px; font-size: .9rem; color: var(--home-text); display: flex; align-items: baseline; gap: 8px; }
+.sky-head .count { color: var(--muted); font-weight: 400; font-size: .82rem; }
 .task.daily-done .title-btn .t { text-decoration: line-through; color: var(--muted); }
 .meta .daily-days { color: var(--daily-text); }
 .toggle.daily-toggle[aria-pressed="true"] { background: var(--daily); border-color: var(--daily); color: var(--on-daily); }
@@ -562,6 +600,50 @@ html { scroll-padding-top: calc(env(safe-area-inset-top, 0px) + var(--topbar-h, 
 .timer-running .tr-stop button { flex: none; padding: 4px 10px; }
 .band .band-timer .bt-more { background: var(--danger); color: #fff; border-radius: 999px; padding: 0 6px; font-size: .72rem; }
 
+/* Tasks with subtasks: a light tint of their list's colour so they stand out from plain tasks. */
+.task.ctx-work { --ctx: var(--work); } .task.ctx-home { --ctx: var(--home); }
+.task.ctx-app { --ctx: var(--app); } .task.ctx-none { --ctx: var(--sort); }
+.task.is-daily { --ctx: var(--daily); }
+.task.has-subs { background: color-mix(in srgb, var(--ctx, var(--line)) 9%, var(--surface)); }
+.task.has-subs.is-carried { background: color-mix(in srgb, var(--danger) 6%, var(--surface)); } /* carried over still shows */
+.task.has-subs.nest-target { background: var(--soon-bg); }
+/* The x/y pill folds and unfolds the subtasks: "+2" says how many are tucked away, the arrow which way it goes. */
+.sub-toggle[data-more]::before { content: attr(data-more) " "; color: var(--ink); font-weight: 700; }
+.sub-toggle:not(:disabled)::after { content: "▸"; display: inline-block; margin-left: 4px; transition: transform .15s; }
+.sub-toggle[aria-expanded="true"]::after { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .sub-toggle::after { transition: none; } }
+
+/* Your own lists (Settings > Lists) */
+.cat-list, .off-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.cat-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 10px;
+  border: 1px solid var(--line); border-left: 4px solid var(--cat, var(--line)); border-radius: var(--radius); background: var(--surface);
+}
+.cat-row input[type=text] { flex: 1 1 140px; min-width: 0; }
+.cat-row input[type=color] { width: 40px; height: 30px; padding: 2px; flex: none; background: var(--surface); }
+.cat-row label.chk { display: inline-flex; align-items: center; gap: 4px; font-size: .9rem; white-space: nowrap; }
+.cat-row .cat-tools { display: inline-flex; gap: 4px; margin-left: auto; }
+.cat-row .cat-tools button { min-width: 32px; }
+.cat-add { display: flex; gap: 8px; }
+.cat-add input { flex: 1; min-width: 0; }
+
+/* Days off and yearly holidays */
+.off-item {
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line);
+  border-radius: var(--radius); background: var(--surface); font-size: .95rem;
+}
+.off-item .off-when { font-weight: 700; white-space: nowrap; }
+.off-item .off-name { flex: 1; min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
+.off-item.past { opacity: .55; }
+.off-item .off-del { flex: none; }
+.off-add { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.off-add label { display: grid; gap: 2px; font-size: .85rem; color: var(--muted); }
+.off-add input, .off-add select { min-width: 0; }
+.off-add .grow { flex: 1 1 140px; }
+.off-add .grow input { width: 100%; }
+.cal-day.off:not([aria-pressed="true"]) { border-style: dashed; color: var(--muted); background: var(--paper); }
+.day-off-note { margin: 4px 14px 10px; font-weight: 700; color: var(--home-text); }
+
 /* Notes tab: Granola meeting notes */
 .notes input[type="search"] { margin: 0; }
 .notes-hint { margin: 0; }
@@ -580,10 +662,10 @@ html { scroll-padding-top: calc(env(safe-area-inset-top, 0px) + var(--topbar-h, 
 .chip .count { color: var(--muted); font-size: .8rem; }
 .chip[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
 .chip[aria-pressed="true"] .count { color: inherit; opacity: .8; }
-.cat-editor ul { list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 6px; }
-.cat-editor li, .cat-new { display: flex; gap: 6px; align-items: center; margin: 0; }
-.cat-editor li input, .cat-new input { flex: 1; min-width: 0; padding: 6px 9px; }
-.cat-editor .why { margin: 8px 0 4px; }
+.notecat-editor ul { list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 6px; }
+.notecat-editor li, .notecat-new { display: flex; gap: 6px; align-items: center; margin: 0; }
+.notecat-editor li input, .notecat-new input { flex: 1; min-width: 0; padding: 6px 9px; }
+.notecat-editor .why { margin: 8px 0 4px; }
 .note-month { margin-top: 14px; }
 .note-month h3 { font-size: .95rem; margin: 0 14px 6px; display: flex; gap: 8px; align-items: baseline; }
 .note-month h3 .count { color: var(--muted); font-weight: 400; font-size: .85rem; }
