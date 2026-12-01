@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  GranolaError, GranolaMcp, registerClient, startDeviceSignIn, waitForApproval, refreshSignIn,
+  GranolaError, GranolaMcp, directAuth, registerClient, startDeviceSignIn, waitForApproval, refreshSignIn,
   rpcResult, toolText, parseChangedMeetings, meetingBlocks, runGranolaSync, granolaLoginStore, READ_BATCH,
 } from '../web/js/integrations/granola/mcp.js';
+import { relayGranolaAuth, RelayError } from '../supabase/functions/granola-auth/relay.js';
 
 // A stand-in for fetch: answers each request with the next reply from `replies`, recording what was asked.
 function fakeFetch(replies) {
@@ -29,15 +30,15 @@ const block = (id, updated = '2026-11-01T11:00:00Z') => `${meetingTag(id, update
 
 test('registers DayTask as a public device-code client', async () => {
   const f = fakeFetch([{ status: 201, body: { client_id: 'client_1' } }]);
-  assert.equal(await registerClient(f), 'client_1');
+  assert.equal(await registerClient(directAuth(f)), 'client_1');
   const sent = JSON.parse(f.calls[0].body);
   assert.equal(f.calls[0].url, 'https://mcp-auth.granola.ai/oauth2/register');
   assert.ok(sent.grant_types.includes('urn:ietf:params:oauth:grant-type:device_code'));
   assert.equal(sent.token_endpoint_auth_method, 'none');
 
   const bad = fakeFetch([{ status: 400, body: { error: 'invalid_client_metadata' } }]);
-  await assert.rejects(registerClient(bad), /wouldn't register DayTask \(invalid_client_metadata\)/);
-  await assert.rejects(registerClient(fakeFetch([new TypeError('Failed to fetch')])), /couldn't reach Granola/);
+  await assert.rejects(registerClient(directAuth(bad)), /wouldn't register DayTask \(invalid_client_metadata\)/);
+  await assert.rejects(registerClient(directAuth(fakeFetch([new TypeError('Failed to fetch')]))), /couldn't reach Granola/);
 });
 
 test('device sign-in: code, then waits through pending and slow_down until approved', async () => {
@@ -47,11 +48,11 @@ test('device sign-in: code, then waits through pending and slow_down until appro
     { status: 400, body: { error: 'slow_down' } },
     { body: { access_token: 'at', refresh_token: 'rt' } },
   ]);
-  const code = await startDeviceSignIn('client_1', f);
+  const code = await startDeviceSignIn('client_1', directAuth(f));
   assert.equal(code.userCode, 'ABCD-EFGH');
   assert.match(new URLSearchParams(f.calls[0].body).get('resource'), /mcp\.granola\.ai\/mcp/);
   const waits = [];
-  const tokens = await waitForApproval('client_1', code, { fetchImpl: f, sleep: async (ms) => { waits.push(ms); }, now: () => 0 });
+  const tokens = await waitForApproval('client_1', code, { auth: directAuth(f), sleep: async (ms) => { waits.push(ms); }, now: () => 0 });
   assert.deepEqual(tokens, { accessToken: 'at', refreshToken: 'rt' });
   assert.deepEqual(waits, [5000, 5000, 10000]); // slow_down adds 5 seconds
   assert.equal(new URLSearchParams(f.calls[1].body).get('grant_type'), 'urn:ietf:params:oauth:grant-type:device_code');
@@ -59,20 +60,20 @@ test('device sign-in: code, then waits through pending and slow_down until appro
 
 test('device sign-in: declined and expired codes say so', async () => {
   const code = { deviceCode: 'd', interval: 1, expiresIn: 60 };
-  const opts = (f) => ({ fetchImpl: f, sleep: async () => {}, now: () => 0 });
+  const opts = (f) => ({ auth: directAuth(f), sleep: async () => {}, now: () => 0 });
   await assert.rejects(waitForApproval('c', code, opts(fakeFetch([{ status: 400, body: { error: 'access_denied' } }]))), /declined/);
   await assert.rejects(waitForApproval('c', code, opts(fakeFetch([{ status: 400, body: { error: 'expired_token' } }]))), /expired/);
   let t = 0;
   const pending = fakeFetch(() => ({ status: 400, body: { error: 'authorization_pending' } }));
-  await assert.rejects(waitForApproval('c', code, { fetchImpl: pending, sleep: async () => { t += 30_000; }, now: () => t }), /expired/);
+  await assert.rejects(waitForApproval('c', code, { auth: directAuth(pending), sleep: async () => { t += 30_000; }, now: () => t }), /expired/);
 });
 
 test('refresh: a revoked sign-in means connect again; anything else is an error to show', async () => {
   const login = { clientId: 'c', refreshToken: 'rt' };
-  assert.deepEqual(await refreshSignIn(login, fakeFetch([{ body: { access_token: 'a2', refresh_token: 'rt2' } }])), { accessToken: 'a2', refreshToken: 'rt2' });
-  await assert.rejects(refreshSignIn(login, fakeFetch([{ status: 400, body: { error: 'invalid_grant' } }])),
+  assert.deepEqual(await refreshSignIn(login, directAuth(fakeFetch([{ body: { access_token: 'a2', refresh_token: 'rt2' } }]))), { accessToken: 'a2', refreshToken: 'rt2' });
+  await assert.rejects(refreshSignIn(login, directAuth(fakeFetch([{ status: 400, body: { error: 'invalid_grant' } }]))),
     (e) => e instanceof GranolaError && e.kind === 'signedOut' && /Connect Granola again/.test(e.message));
-  await assert.rejects(refreshSignIn(login, fakeFetch([{ status: 500, body: { error: 'server_error' } }])),
+  await assert.rejects(refreshSignIn(login, directAuth(fakeFetch([{ status: 500, body: { error: 'server_error' } }]))),
     (e) => e.kind === 'error');
 });
 
@@ -191,4 +192,52 @@ test('the sign-in is kept per DayTask account in this browser', () => {
   const blocked = granolaLoginStore('x', { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); }, removeItem() {} });
   assert.equal(blocked.load(), null);
   blocked.save({ clientId: 'c', refreshToken: 'r' }); // doesn't throw
+});
+
+test('the page signs in through an auth function, so the relay can stand in for Granola', async () => {
+  const sent = [];
+  const auth = async (path, payload) => {
+    sent.push([path, payload]);
+    if (path === 'register') return { status: 201, body: { client_id: 'client_r' } };
+    if (path === 'device_authorization') return { status: 200, body: { device_code: 'd', user_code: 'U', interval: 1, expires_in: 60 } };
+    return { status: 400, body: { error: 'access_denied' } };
+  };
+  assert.equal(await registerClient(auth), 'client_r');
+  const code = await startDeviceSignIn('client_r', auth);
+  await assert.rejects(waitForApproval('client_r', code, { auth, sleep: async () => {}, now: () => 0 }), /declined/);
+  assert.deepEqual(sent.map(([p]) => p), ['register', 'device_authorization', 'token']);
+  assert.equal(sent[1][1].resource, 'https://mcp.granola.ai/mcp');
+});
+
+test('relay: passes the four sign-in calls to Granola and hands back its reply, errors included', async () => {
+  const f = fakeFetch([
+    { status: 201, body: { client_id: 'client_1' } },
+    { status: 400, body: { error: 'authorization_pending' } },
+    { status: 502, body: '<html>bad gateway</html>' },
+  ]);
+  assert.deepEqual(await relayGranolaAuth('register', { client_name: 'DayTask web', scope: 'openid' }, f), { status: 201, body: { client_id: 'client_1' } });
+  assert.equal(f.calls[0].url, 'https://mcp-auth.granola.ai/oauth2/register');
+  assert.equal(f.calls[0].init.headers['Content-Type'], 'application/json');
+  assert.deepEqual(JSON.parse(f.calls[0].body), { client_name: 'DayTask web', scope: 'openid' });
+
+  assert.deepEqual(await relayGranolaAuth('token', { grant_type: 'x', device_code: 'd' }, f), { status: 400, body: { error: 'authorization_pending' } });
+  assert.equal(f.calls[1].url, 'https://mcp-auth.granola.ai/oauth2/token');
+  assert.equal(f.calls[1].init.headers['Content-Type'], 'application/x-www-form-urlencoded');
+  assert.equal(new URLSearchParams(f.calls[1].body).get('device_code'), 'd');
+
+  const odd = await relayGranolaAuth('revoke', { token: 't' }, f);
+  assert.equal(odd.status, 502);
+  assert.equal(odd.body.error, 'unexpected_reply');
+});
+
+test('relay: refuses anything that is not one of the sign-in calls', async () => {
+  const f = fakeFetch(() => { throw new Error('must not be called'); });
+  for (const path of ['', 'userinfo', '../admin', 'https://evil.example/', 'constructor', '__proto__', 'toString']) {
+    await assert.rejects(relayGranolaAuth(path, {}, f), (e) => e instanceof RelayError && e.status === 400, path);
+  }
+  await assert.rejects(relayGranolaAuth('token', null, f), (e) => e.status === 400);
+  await assert.rejects(relayGranolaAuth('token', ['x'], f), (e) => e.status === 400);
+  await assert.rejects(relayGranolaAuth('token', { grant_type: { nested: 1 } }, f), (e) => e.status === 400);
+  assert.equal(f.calls.length, 0);
+  await assert.rejects(relayGranolaAuth('token', { a: 'b' }, fakeFetch([new TypeError('down')])), (e) => e.status === 502 && /Couldn't reach Granola/.test(e.message));
 });

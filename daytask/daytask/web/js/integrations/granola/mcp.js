@@ -2,11 +2,15 @@
 // meeting notes without the desktop app. The same steps as desktop/GranolaSync.cs: a device-code
 // sign-in (approve once in Granola's page), then search_meetings for what changed and get_meetings
 // to read it, oldest change first, so a sync cut short (Granola's hourly limit) resumes after the
-// last note it saved. Granola's servers allow calls from web pages (CORS *).
+// last note it saved.
+//
+// Granola's notes server (mcp.granola.ai) lets web pages read its replies; its sign-in server
+// (mcp-auth.granola.ai) doesn't. So the sign-in calls go through an `auth` function: in the app,
+// the granola-auth Edge Function (supabase/functions/granola-auth), which passes them on to
+// Granola; directAuth(fetch) talks to Granola itself and is what the tests use.
 //
 // The sign-in (a refresh token) is kept in this browser's storage for the DayTask account that
-// made it, and nowhere else. Everything that talks to Granola takes `fetch` as a parameter so the
-// tests can stand in for it.
+// made it, and nowhere else.
 
 const AUTH = 'https://mcp-auth.granola.ai/oauth2/';
 export const MCP_URL = 'https://mcp.granola.ai/mcp';
@@ -54,42 +58,45 @@ async function readJson(res) {
   try { return JSON.parse(await res.text()) ?? {}; } catch { throw new GranolaError("Granola's sign-in sent an unexpected reply"); }
 }
 
-async function postForm(fetchImpl, path, form, opts) {
-  const res = await request(fetchImpl, AUTH + path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams(form).toString(),
-  }, opts);
-  return readJson(res);
+/**
+ * Talk to Granola's sign-in server straight from here. An `auth` function: (path, payload, { signal })
+ * resolves to Granola's reply { status, body }. register's payload goes as JSON, the others as a form.
+ * (Browsers can't read these replies, so the app uses the granola-auth Edge Function instead.)
+ */
+export function directAuth(fetchImpl = fetch) {
+  return async (path, payload, opts) => {
+    const json = path === 'register';
+    const res = await request(fetchImpl, AUTH + path, {
+      method: 'POST',
+      headers: { 'Content-Type': json ? 'application/json' : 'application/x-www-form-urlencoded' },
+      body: json ? JSON.stringify(payload) : new URLSearchParams(payload).toString(),
+    }, opts);
+    return { status: res.status, body: await readJson(res) };
+  };
 }
 
 // ---------------------------------------------------------------- sign-in
 
 /** Register DayTask with Granola's sign-in server (once per device). Returns the client id, which isn't a secret. */
-export async function registerClient(fetchImpl = fetch) {
-  const res = await request(fetchImpl, `${AUTH}register`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      client_name: 'DayTask web',
-      grant_types: ['urn:ietf:params:oauth:grant-type:device_code', 'refresh_token', 'authorization_code'],
-      response_types: ['code'],
-      // Required by Granola's registration; DayTask signs in with a device code and never uses it.
-      redirect_uris: ['http://127.0.0.1:53682/callback'],
-      token_endpoint_auth_method: 'none',
-      scope: SCOPE,
-    }),
+export async function registerClient(auth) {
+  const { status, body: r } = await auth('register', {
+    client_name: 'DayTask web',
+    grant_types: ['urn:ietf:params:oauth:grant-type:device_code', 'refresh_token', 'authorization_code'],
+    response_types: ['code'],
+    // Required by Granola's registration; DayTask signs in with a device code and never uses it.
+    redirect_uris: ['http://127.0.0.1:53682/callback'],
+    token_endpoint_auth_method: 'none',
+    scope: SCOPE,
   });
-  const r = await readJson(res);
-  if (typeof r.client_id !== 'string' || !r.client_id) {
-    throw new GranolaError(`Granola wouldn't register DayTask (${r.error_description || r.error || res.status})`);
+  if (typeof r?.client_id !== 'string' || !r.client_id) {
+    throw new GranolaError(`Granola wouldn't register DayTask (${r?.error_description || r?.error || status})`);
   }
   return r.client_id;
 }
 
 /** Start a device sign-in: the code to show and the page where it's approved. */
-export async function startDeviceSignIn(clientId, fetchImpl = fetch) {
-  const r = await postForm(fetchImpl, 'device_authorization', { client_id: clientId, scope: SCOPE, resource: MCP_URL });
+export async function startDeviceSignIn(clientId, auth) {
+  const { body: r } = await auth('device_authorization', { client_id: clientId, scope: SCOPE, resource: MCP_URL });
   if (typeof r.device_code !== 'string') throw new GranolaError(`Granola didn't start the sign-in (${r.error_description || r.error || 'no code'})`);
   const verificationUri = r.verification_uri || 'https://mcp-auth.granola.ai/device';
   return {
@@ -109,14 +116,15 @@ const wait = (ms, signal) => new Promise((resolve, reject) => {
 });
 
 /** Wait for the person to approve the code in Granola's page. Returns { accessToken, refreshToken }. */
-export async function waitForApproval(clientId, code, { signal, fetchImpl = fetch, sleep = wait, now = Date.now } = {}) {
+export async function waitForApproval(clientId, code, { auth, signal, sleep = wait, now = Date.now }) {
   let interval = Math.max(1, code.interval) * 1000;
   const deadline = now() + code.expiresIn * 1000;
   while (now() < deadline) {
     await sleep(interval, signal);
-    const r = await postForm(fetchImpl, 'token', {
+    const { body: r } = await auth('token', {
       grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: code.deviceCode, client_id: clientId,
     }, { signal });
+    if (signal?.aborted) throw signal.reason ?? new Error('aborted');
     if (typeof r.access_token === 'string') return { accessToken: r.access_token, refreshToken: r.refresh_token || null };
     switch (r.error) {
       case 'authorization_pending': continue;
@@ -130,8 +138,8 @@ export async function waitForApproval(clientId, code, { signal, fetchImpl = fetc
 }
 
 /** A fresh access token from the saved sign-in. Granola may hand back a new refresh token too. */
-export async function refreshSignIn(login, fetchImpl = fetch) {
-  const r = await postForm(fetchImpl, 'token', {
+export async function refreshSignIn(login, auth) {
+  const { body: r } = await auth('token', {
     grant_type: 'refresh_token', refresh_token: login.refreshToken, client_id: login.clientId, resource: MCP_URL,
   });
   if (typeof r.access_token === 'string') return { accessToken: r.access_token, refreshToken: r.refresh_token || null };
@@ -140,9 +148,9 @@ export async function refreshSignIn(login, fetchImpl = fetch) {
 }
 
 /** Best effort: tell Granola to forget this sign-in. */
-export async function revokeSignIn(login, fetchImpl = fetch) {
+export async function revokeSignIn(login, auth) {
   try {
-    await postForm(fetchImpl, 'revoke', { token: login.refreshToken, token_type_hint: 'refresh_token', client_id: login.clientId }, { timeoutMs: 10_000 });
+    await auth('revoke', { token: login.refreshToken, token_type_hint: 'refresh_token', client_id: login.clientId });
   } catch { /* removed here either way */ }
 }
 

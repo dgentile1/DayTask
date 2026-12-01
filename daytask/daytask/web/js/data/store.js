@@ -98,6 +98,31 @@ export async function logImport(fingerprint, taskId) {
 }
 
 /**
+ * One Granola sign-in request through the `granola-auth` Edge Function (Granola's sign-in server
+ * doesn't let web pages read its replies). Resolves to Granola's reply { status, body }, error
+ * replies included. Throws Error with `granola: true` when the function itself can't be used.
+ */
+export async function granolaAuth(path, payload) {
+  const { data, error } = await sb.functions.invoke('granola-auth', { body: { path, payload } });
+  if (!error && data && typeof data.status === 'number') return { status: data.status, body: data.body ?? {} };
+  let message = error?.message || 'no reply';
+  const res = error?.context;
+  if (res && typeof res.text === 'function') {
+    try {
+      const text = await res.text();
+      let j = null;
+      try { j = JSON.parse(text); } catch { /* not JSON */ }
+      message = j?.error || j?.message || j?.msg || text.slice(0, 200) || message;
+      if (res.status === 404) message = "DayTask's Granola sign-in helper isn't set up on the server yet (deploy the granola-auth function; see README)";
+    } catch { /* body unreadable */ }
+  }
+  if (error?.name === 'FunctionsFetchError' || error?.name === 'FunctionsRelayError') {
+    message = `couldn't reach DayTask's Granola sign-in helper. Is the granola-auth function deployed, and are you online? (${message})`;
+  }
+  throw Object.assign(new Error(message), { granola: true });
+}
+
+/**
  * Asks the `skylight` Edge Function for your unfinished Skylight items.
  * @param {{people: string[], lists: string[], today: string}} body
  * @returns {Promise<{items: object[], people: string[], lists: string[], warnings: string[]}>}

@@ -2980,6 +2980,9 @@ function loadWebGranolaLogin() {
   Object.assign(state.granola, { connected: !!login, email: login?.email || null, plan: login?.plan || null });
 }
 
+/** Granola's sign-in server, reached through the granola-auth Edge Function (see store.granolaAuth). */
+const granolaAuth = (path, payload) => store.granolaAuth(path, payload);
+
 let granolaSignInAbort = null;
 async function startWebGranolaSignIn() {
   const g = state.granola;
@@ -2992,12 +2995,12 @@ async function startWebGranolaSignIn() {
   try {
     const logins = granolaLogin();
     let clientId = logins.clientId();
-    if (!clientId) { clientId = await registerClient(); logins.saveClientId(clientId); }
-    const code = await startDeviceSignIn(clientId);
+    if (!clientId) { clientId = await registerClient(granolaAuth); logins.saveClientId(clientId); }
+    const code = await startDeviceSignIn(clientId, granolaAuth);
     if (ac.signal.aborted) return;
     g.signIn = { stage: 'code', userCode: code.userCode, url: code.verificationUriComplete, verifyUri: code.verificationUri };
     render();
-    const tokens = await waitForApproval(clientId, code, { signal: ac.signal });
+    const tokens = await waitForApproval(clientId, code, { auth: granolaAuth, signal: ac.signal });
     if (!tokens.refreshToken) throw new Error("Granola didn't allow DayTask to stay signed in");
     g.signIn = { stage: 'checking' };
     render();
@@ -3035,7 +3038,7 @@ async function disconnectWebGranola() {
   logins?.remove();
   Object.assign(state.granola, { connected: false, email: null, plan: null, manage: false, error: null, lastSync: null });
   render();
-  if (login) await revokeSignIn(login);
+  if (login) await revokeSignIn(login, granolaAuth);
   toast('Granola disconnected on this device.');
 }
 
@@ -3047,7 +3050,7 @@ async function runWebGranolaSync(since) {
     const result = await withGranolaLock(async () => {
       const login = logins.load(); // read inside the lock: another tab may have just replaced it
       if (!login) throw Object.assign(new Error("Granola isn't connected"), { kind: 'signedOut' });
-      const tokens = await refreshSignIn(login);
+      const tokens = await refreshSignIn(login, granolaAuth);
       if (tokens.refreshToken && tokens.refreshToken !== login.refreshToken) logins.save({ ...login, refreshToken: tokens.refreshToken }); // Granola may rotate it
       const mcp = new GranolaMcp(tokens.accessToken, { version: WEB_VERSION });
       await mcp.initialize();

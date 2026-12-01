@@ -93,13 +93,23 @@ How it works:
 2. When the desktop app opens, every 15 minutes, and on **Sync now**, the page tells the shell the newest Granola update it already has. The shell asks MCP for meetings changed after that, reads them oldest change first, and hands them back in batches. If Granola's hourly limit is reached, it keeps what it read, says so on the Notes tab, and the next sync carries on from there.
 3. The page saves them in the `meeting_notes` table (migration `012_meeting_notes.sql`). New notes are added. A note Granola changed is updated. Your category, and a note you removed, are never overwritten. If a save fails partway, the next sync carries on from the last note that was saved.
 4. Every device reads the same table, so notes the desktop app pulled in show on the phone too. Coming back to DayTask (switching back to it on the phone) reloads the list, since live updates pause while the app is in the background.
-5. **On a phone or in a browser** (no desktop app), the page talks to Granola itself: Granola's sign-in and MCP servers allow calls from web pages. **Connect Granola** on the Notes tab (or Settings > Imports) shows a code and an **Open Granola to approve** link; approve it in Granola's page and come back, and it finishes by itself. The sign-in is kept in that browser's storage, for that DayTask account only, and is removed when you sign out of DayTask or press **Granola account** > **Disconnect this device**. It syncs the same way as the desktop app: when DayTask opens, when you come back to it (at most every 5 minutes), every 15 minutes while it's on screen, and on **Sync now**. Each device connects on its own; on Granola's free plan they share the 10 reads an hour. Two devices syncing at once can't add a note twice (`unique (user_id, granola_id)`).
+5. **On a phone or in a browser** (no desktop app), the page talks to Granola itself. Granola's notes server (`mcp.granola.ai`) lets web pages read its replies, but its sign-in server (`mcp-auth.granola.ai`) doesn't (it answers the browser's preflight, then leaves the CORS header off the real reply), so the four sign-in calls (register, device code, token, revoke) go through a small Edge Function, `granola-auth`, that passes them to Granola and hands back the reply. It stores and logs nothing, only accepts those four Granola paths, and only for someone signed in to DayTask. Deploy it once; see **Phone sync setup** below. **Connect Granola** on the Notes tab (or Settings > Imports) shows a code and an **Open Granola to approve** link; approve it in Granola's page and come back, and it finishes by itself. The sign-in is kept in that browser's storage, for that DayTask account only, and is removed when you sign out of DayTask or press **Granola account** > **Disconnect this device**. It syncs the same way as the desktop app: when DayTask opens, when you come back to it (at most every 5 minutes), every 15 minutes while it's on screen, and on **Sync now**. Each device connects on its own; on Granola's free plan they share the 10 reads an hour. Two devices syncing at once can't add a note twice (`unique (user_id, granola_id)`).
 
 On the Notes tab: notes are listed by month, newest first. Search covers titles, attendees and category names, and also the notes' text when online. Category chips filter the list. **Add categories** / **Edit categories** adds, renames and deletes them. Categories are stored with your settings, so they sync to every device. Deleting a category makes its notes Uncategorized. A new note in a Granola folder with the same name as one of your categories goes straight into that category. Open a note to read it, with your own Granola notes under **My notes**. From there you can change its category, **Edit** it, send its action items through the import below (**Add my action items to Tasks**), open it in Granola, or **Remove** it from DayTask (Undo is offered; the note stays in Granola).
 
 **Editing a note.** **Edit** opens the enhanced notes as text (Markdown: `- ` bullets, `### ` headings). Fix a name or an owner, for example change `- Send the quote by Friday` to `- Derrick: Send the quote by Friday`, then **Save** (or Ctrl+Enter) and press **Add my action items to Tasks**, which reads your edited version. Edits are stored in DayTask only (`edited_summary`, migration `013_note_edits.sql`); Granola isn't changed. They're kept beside Granola's text, so a later Granola sync never overwrites them. An edited note says **Edited in DayTask**, with **Show Granola's version** to compare and **Undo my edits** to go back. Search also covers your edited text.
 
-Code: `desktop/GranolaSync.cs` (sign-in, encrypted login store, MCP client, sync, Granola window), `web/js/integrations/granola/mcp.js` (the same sign-in, MCP client and sync for phones and browsers; tested with a stand-in for Granola), `web/js/integrations/granola/notes.js` (what to keep, filtering, grouping; pure, tested), `web/js/core/markdown.js` (safe Markdown rendering; tested).
+**Phone sync setup (once).** From the folder with `supabase/` in it (needs Node.js; your project ref is the part of your Supabase URL before `.supabase.co`):
+
+```
+npx supabase login
+npx supabase link --project-ref YOUR-PROJECT-REF
+npx supabase functions deploy granola-auth
+```
+
+It needs no secrets. Until it's deployed, Connect Granola on a phone says the sign-in helper isn't set up.
+
+Code: `desktop/GranolaSync.cs` (sign-in, encrypted login store, MCP client, sync, Granola window), `web/js/integrations/granola/mcp.js` (the same sign-in, MCP client and sync for phones and browsers; tested with a stand-in for Granola), `supabase/functions/granola-auth/` (the sign-in relay; `relay.js` is tested), `web/js/integrations/granola/notes.js` (what to keep, filtering, grouping; pure, tested), `web/js/core/markdown.js` (safe Markdown rendering; tested).
 
 ### How the import reads notes
 
@@ -164,6 +174,7 @@ daytask/
   package.json                  test script (node --test)
   supabase/schema.sql           tables, row-level security, realtime
   supabase/functions/skylight/  Edge Function: logs in to Skylight, returns your chores
+  supabase/functions/granola-auth/  Edge Function: passes phone Granola sign-in calls to Granola
   web/                          the app (deploy this folder)
     index.html  styles.css  manifest.webmanifest  icon.svg
     config.js                   your Supabase URL and anon key
