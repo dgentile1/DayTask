@@ -370,7 +370,9 @@ internal sealed class MainForm : Form
 
     private void ShowGranolaSignIn()
     {
-        using var dialog = new GranolaSignInForm(_state);
+        // While DayTask is on top, a dialog that isn't would open behind it, out of sight, and the
+        // main window would stop responding until it was closed.
+        using var dialog = new GranolaSignInForm(_state) { TopMost = TopMost };
         dialog.ShowDialog(this);
         PostGranolaStatus();
     }

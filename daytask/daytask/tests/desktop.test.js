@@ -158,6 +158,8 @@ test('Granola meeting-note sync is wired between the page and the shell', () => 
   assert.match(granola, /https:\/\/mcp\.granola\.ai\/mcp/);
   assert.match(granola, /grant-type:device_code/);
   assert.match(granola, /DataProtectionScope\.CurrentUser/);
+  // The sign-in window has to stay on top with the main window, or it opens behind it, out of sight.
+  assert.match(cs, /new GranolaSignInForm\(_state\) \{ TopMost = TopMost \}/);
   assert.doesNotMatch(cs, /PostWebMessage[^;]*(RefreshToken|AccessToken)/);
   assert.doesNotMatch(cs, /new \{[^}]*type = "granolaStatus"[^}]*(RefreshToken|AccessToken)/);
 });
