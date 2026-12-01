@@ -195,16 +195,19 @@ ul.tasks { list-style: none; margin: 0; padding: 0; }
 .cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .cal-head h2 { margin: 0; font-size: 1.1rem; }
 .cal-head .nav { display: flex; gap: 6px; }
-.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; }
+/* minmax(0, 1fr): a busy day's dots must not widen its column (and with it the whole page). */
+.cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
 .cal-grid .dow { text-align: center; font-size: .75rem; color: var(--muted); padding-bottom: 2px; }
 .cal-day {
-  aspect-ratio: 1 / 1; min-height: 40px; border: 1px solid var(--line); background: var(--surface); border-radius: 4px;
+  aspect-ratio: 1 / 1; min-height: 40px; min-width: 0; overflow: hidden; border: 1px solid var(--line); background: var(--surface); border-radius: 4px;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 0; font-size: .9rem;
 }
 .cal-day.out { opacity: .4; }
 .cal-day.today { font-weight: 700; border-color: var(--ink); }
 .cal-day[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
-.dots { display: flex; gap: 2px; height: 6px; }
+/* Up to two rows of dots; a very busy day shows as many as fit. */
+.dots { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; max-width: 100%; min-height: 6px; max-height: 14px; overflow: hidden; padding: 0 2px; }
+.dots i { flex: none; }
 .dots i { width: 6px; height: 6px; border-radius: 50%; }
 .dots .w { background: var(--work); } .dots .h { background: var(--home); } .dots .dly { background: var(--daily); }
 .cal-day[aria-pressed="true"] .dots i { outline: 1px solid var(--paper); }
