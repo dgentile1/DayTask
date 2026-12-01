@@ -18,7 +18,14 @@ export const host = {
   setMaxWidth(px) { wv?.postMessage({ type: 'setMaxWidth', value: Math.round(px) }); },
   /** Windows notification from the desktop shell. */
   notify(title, body) { wv?.postMessage({ type: 'notify', title, body }); },
-  /** handlers: { topMost(bool), maxWidth({value,min,max,default}), shell({version}), granolaNotes({text,title,date}) } */
+  /** Ask the shell to fetch Granola notes changed after `since` (ISO time, or null for all). It answers with granolaApiNotes batches (Granola MCP get_meetings text), then granolaApiDone. */
+  granolaSync(since) { wv?.postMessage({ type: 'granolaSync', since: since || null }); },
+  /** Open the shell's own Granola window: connect (sign in once in the browser) or disconnect. The sign-in never passes through the page. */
+  granolaConnect() { wv?.postMessage({ type: 'granolaConnect' }); },
+  /**
+   * handlers: { topMost(bool), maxWidth({value,min,max,default}), shell({version}), granolaNotes({text,title,date}),
+   *   granolaStatus({connected, plan, syncing}), granolaApiNotes({meetings, done, total}), granolaApiDone({count, error, limited}) }
+   */
   listen(handlers) {
     if (!wv) return;
     wv.addEventListener('message', (e) => {
@@ -31,6 +38,9 @@ export const host = {
       }
       if (m.type === 'shell') handlers.shell?.(m);
       if (m.type === 'granolaNotes') handlers.granolaNotes?.(m);
+      if (m.type === 'granolaStatus') handlers.granolaStatus?.(m);
+      if (m.type === 'granolaApiNotes') handlers.granolaApiNotes?.(m);
+      if (m.type === 'granolaApiDone') handlers.granolaApiDone?.(m);
     });
     wv.postMessage({ type: 'hello' });
   },

@@ -7,8 +7,8 @@
 //   { kind: 'delete',   taskId }
 //   { kind: 'settings', settings }               whole settings object
 //   { kind: 'import',   fingerprint, taskId }    Granola de-duplication log
-// insert / update / delete may carry table: 'time_entries' (taskId then holds the entry's id);
-// without it they're for tasks.
+// insert / update / delete may carry table: 'time_entries' or 'meeting_notes' (taskId then holds
+// that row's id); without it they're for tasks.
 
 let counter = 0;
 const tableOf = (o) => o.table || 'tasks';
@@ -94,14 +94,17 @@ export function isPermanent(err) {
 /** Inserting a task that already exists: an earlier attempt got through but the reply was lost. */
 export const isDuplicate = (err) => String(err?.code || '') === '23505';
 
-/** Queued time-entry changes on top of fetched entries. */
-export function applyEntryOutbox(entries, queue) {
-  let list = entries.map((e) => ({ ...e }));
+/** Queued changes to one table's rows ('time_entries', 'meeting_notes') on top of fetched rows. */
+export function applyTableOutbox(rows, queue, table) {
+  let list = rows.map((r) => ({ ...r }));
   for (const o of queue) {
-    if (o.table !== 'time_entries') continue;
-    if (o.kind === 'insert') { if (!list.some((e) => e.id === o.taskId)) list.push({ ...o.row }); }
-    else if (o.kind === 'update') { const e = list.find((x) => x.id === o.taskId); if (e) Object.assign(e, o.patch); }
-    else if (o.kind === 'delete') list = list.filter((e) => e.id !== o.taskId);
+    if (o.table !== table) continue;
+    if (o.kind === 'insert') { if (!list.some((r) => r.id === o.taskId)) list.push({ ...o.row }); }
+    else if (o.kind === 'update') { const r = list.find((x) => x.id === o.taskId); if (r) Object.assign(r, o.patch); }
+    else if (o.kind === 'delete') list = list.filter((r) => r.id !== o.taskId);
   }
   return list;
 }
+
+/** Queued time-entry changes on top of fetched entries. */
+export const applyEntryOutbox = (entries, queue) => applyTableOutbox(entries, queue, 'time_entries');

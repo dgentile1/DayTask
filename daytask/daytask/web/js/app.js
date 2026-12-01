@@ -9,6 +9,8 @@ import {
   addSubtask, setSubtaskDone, setSubtaskArchived, archiveDoneSubtasks, renameSubtask, removeSubtask, reorderSubtasks, subtaskProgress, updateSubtask, nextDueSubtask, taskAsSubtasks, mergeNotes, sortSubtasks, subtaskGroup, cleanStatus, statusSuggestions, statusMenuGroups, COMMON_STATUSES, MAX_STATUS_LENGTH,
 } from './core/subtasks.js';
 import { runGranolaImport } from './integrations/granola/importer.js';
+import { parseMcpMeetings, planGranolaSave, latestGranolaUpdate, shownSummary, editToStore, filterNotes, categoryCounts, groupNotesByMonth, MAX_CATEGORIES, MAX_CATEGORY_LENGTH } from './integrations/granola/notes.js';
+import { renderMarkdown } from './core/markdown.js';
 import { host } from './host.js';
 import { WEB_VERSION } from './version.js';
 import { applyTheme, applyCachedTheme, activeTheme, onThemeChange } from './theme.js';
@@ -41,6 +43,19 @@ const state = {
   importDraft: { text: '', title: '', date: '' },
   importResult: null,
   importBusy: false,
+  // Meeting notes (Notes tab)
+  notes: [],            // every note's details, removed ones included (data/store.js loadNotes)
+  notesLoaded: false,
+  notesError: null,
+  noteOpen: null,       // id of the note being read
+  noteText: {},         // id -> { summary, privateNotes } | { loading } | { error }
+  notesFilter: 'all',   // 'all' | 'none' | category id
+  notesQuery: '',
+  notesTextMatches: null, // Set of ids whose text matched the search on the server
+  catEditing: false,
+  noteEdit: null,       // { id, text, start } while a note's enhanced notes are being edited
+  noteShowOriginal: false, // an edited note is showing Granola's version
+  granola: { connected: false, plan: null, syncing: false, done: 0, total: 0, added: 0, lastSync: null, error: null, limited: false }, // desktop shell's Granola sync
 };
 let dragging = false;
 let pointerHeld = false; // finger/mouse down on a drag handle: don't redraw the list under it
@@ -1008,6 +1023,7 @@ function renderView() {
   else if (state.view === 'calendar') view.innerHTML = calendarHtml();
   else if (state.view === 'import') view.innerHTML = importHtml();
   else if (state.view === 'time') view.innerHTML = timeHtml();
+  else if (state.view === 'notes') view.innerHTML = state.noteOpen ? noteDetailHtml() : notesHtml();
   else view.innerHTML = settingsHtml();
   initSortables(view);
   initSubtaskSortables(view);
@@ -1351,6 +1367,11 @@ function settingsHtml() {
     <div><button type="button" class="plain" data-act="status-list-reset">Reset to the standard list</button></div>
     <h2>Granola</h2>
     <label>Names that mean you (comma separated)<input type="text" name="aliases" value="${esc(s.granolaAliases.join(', '))}"></label>
+    ${host.available ? `<div class="granola-key-row">
+      <span>Meeting notes: <strong>${state.granola.connected ? `Granola connected${state.granola.plan ? ` (${esc(state.granola.plan)} plan)` : ''}` : 'Granola not connected'}</strong></span>
+      <button type="button" class="plain" data-act="granola-connect">${state.granola.connected ? 'Manage' : 'Connect Granola'}</button>
+    </div>
+    <p class="hint" style="margin:0">The desktop app pulls your enhanced notes into the Notes tab when it opens and every 15 minutes, through Granola's official MCP connection. The sign-in is kept on this computer only, encrypted with your Windows sign-in.${state.granola.plan === 'free' ? " Granola's free plan shares the last 30 days of meetings and up to 10 reads an hour." : ''}</p>` : ''}
     ${host.available ? desktopSettingsHtml() : ''}
     <h2>Colors</h2>
     <div class="seg theme-seg" role="group" aria-label="Theme">
@@ -1783,6 +1804,21 @@ function wireView() {
         document.querySelector(`.task[data-id="${CSS.escape(btn.dataset.id)}"]`)?.scrollIntoView({ block: 'center' });
         break;
       case 'import': doImport([]); break;
+      case 'note-open': openNote(btn.dataset.note); break;
+      case 'note-back': if (!leaveNoteEdit()) break; state.noteOpen = null; render({ force: true }); window.scrollTo(0, 0); break;
+      case 'note-edit': startNoteEdit(btn.dataset.note); break;
+      case 'note-edit-save': saveNoteEdit(); break;
+      case 'note-edit-cancel': cancelNoteEdit(); break;
+      case 'note-revert': revertNoteEdit(state.noteOpen); break;
+      case 'note-show-original': state.noteShowOriginal = !state.noteShowOriginal; render({ force: true }); break;
+      case 'notes-filter': state.notesFilter = btn.dataset.val; render({ force: true }); break;
+      case 'cats-edit': state.catEditing = !state.catEditing; render({ force: true }); break;
+      case 'cat-add': addCategory(btn.closest('.cat-editor').querySelector('[data-cat-new]')); break;
+      case 'cat-delete': deleteCategory(btn.dataset.cat); break;
+      case 'note-remove': removeNote(btn.dataset.note); break;
+      case 'note-tasks': noteToTasks(btn.dataset.note); break;
+      case 'granola-sync': requestGranolaSync({ manual: true }); break;
+      case 'granola-connect': host.granolaConnect(); break;
       case 'force-import': doImport([btn.dataset.fp]); break;
       case 'signout': {
         const n = sync.status().pending;
@@ -1795,6 +1831,8 @@ function wireView() {
 
   view.addEventListener('change', (e) => {
     const el = e.target;
+    if (el.matches('select[data-note-cat]')) { setNoteCategory(el.dataset.noteCat, el.value || null); return; }
+    if (el.matches('input[data-cat-name]')) { renameCategory(el.dataset.catName, el); return; }
     const id = el.closest('.task')?.dataset.id;
     if (el.dataset.act === 'done') { guarded(() => setDone(id, el.checked)); return; }
     if (el.dataset.act === 'sub-done') {
@@ -1855,6 +1893,9 @@ function wireView() {
       if (e.key === 'Escape') { state.timeEdit = null; document.activeElement.blur(); render({ force: true }); }
     }
     if (e.target.matches('input[data-time-add-input]') && e.key === 'Enter') { e.preventDefault(); saveTimeAdd(); }
+    if (e.target.matches('input[data-cat-new]') && e.key === 'Enter') { e.preventDefault(); addCategory(e.target); }
+    if (e.target.matches('textarea[data-note-edit]') && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveNoteEdit(); }
+    if (e.target.matches('input[data-cat-name]') && e.key === 'Enter') { e.preventDefault(); e.target.blur(); }
     if (e.key === 'Enter' && e.target.hasAttribute('data-sub-title')) { e.preventDefault(); e.target.blur(); } // blur saves the new name
     if (e.key === 'Enter' && e.target.hasAttribute('data-sub-new')) { e.preventDefault(); addSubtaskFromInput(e.target); }
     if (e.key === 'Enter' && e.target.hasAttribute('data-sub-new-due')) {
@@ -1878,6 +1919,8 @@ function wireView() {
     }
     const k = e.target.dataset.draft;
     if (k) state.importDraft[k] = e.target.value;
+    if (e.target.matches('input[data-notes-query]')) onNotesSearch(e.target.value);
+    if (e.target.matches('textarea[data-note-edit]') && state.noteEdit) state.noteEdit.text = e.target.value; // a redraw keeps the draft
   });
 
   view.addEventListener('submit', (e) => {
@@ -2083,6 +2126,405 @@ function addSubtaskFromInput(input) {
   guarded(() => changeSubtasks(id, (l) => addSubtask(l, title, { dueDate }), { refocus: `[data-sub-new="${CSS.escape(id)}"]` }));
 }
 
+// ---------------------------------------------------------------- Notes tab (meeting notes)
+// Granola's enhanced notes, pulled by the desktop app (it holds the Granola sign-in), kept in Supabase
+// so they can be read on any device, and sorted into categories (settings.noteCategories).
+const GRANOLA_SYNC_MS = 15 * 60_000;
+let granolaChain = Promise.resolve(); // batches from the shell are saved one after another
+let granolaBatchFailed = null;        // a batch couldn't be saved: skip the rest, so the next sync resumes after the last good one
+let notesReloadTimer;
+let notesSearchTimer;
+let notesSearchSeq = 0;
+const noteById = (id) => state.notes.find((n) => n.id === id);
+const categoryName = (id) => state.settings.noteCategories.find((c) => c.id === id)?.name || null;
+
+async function loadNotes() {
+  try {
+    state.notes = await sync.loadNotes();
+    state.notesLoaded = true;
+    state.notesError = null;
+  } catch (err) {
+    console.warn('Meeting notes not loaded', err);
+    state.notesError = navigator.onLine ? `Couldn't load notes: ${err.message}` : 'Meeting notes need a connection.';
+  }
+  if (state.noteOpen && !noteById(state.noteOpen)) state.noteOpen = null;
+  if (state.sched && state.view === 'notes') render();
+}
+function scheduleNotesReload() {
+  clearTimeout(notesReloadTimer);
+  notesReloadTimer = setTimeout(() => {
+    if (state.granola.syncing) return; // the sync reloads when it's done
+    const reread = state.noteOpen && !state.noteEdit; // not while you're editing it
+    if (reread) delete state.noteText[state.noteOpen]; // the open note may have new text
+    loadNotes().then(() => { if (reread && state.noteOpen) openNote(state.noteOpen, { keepScroll: true }); });
+  }, 600);
+}
+
+const noteWhen = (iso, withTime = false) => {
+  if (!iso) return 'No date';
+  const opts = { timeZone: tz(), weekday: 'short', month: 'short', day: 'numeric' };
+  if (withTime) Object.assign(opts, { year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  try { return new Date(iso).toLocaleString(undefined, opts); } catch { return iso.slice(0, 10); }
+};
+const peopleLabel = (n) => {
+  const count = (n.attendees || []).length;
+  return count ? `${count} ${count === 1 ? 'person' : 'people'}` : '';
+};
+const clockOf = (d) => formatClock(`${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`);
+
+function granolaStatusHtml() {
+  if (!host.available) return '<p class="hint notes-hint">New notes arrive from Granola through the DayTask desktop app.</p>';
+  const g = state.granola;
+  if (!g.connected) {
+    return `<div class="result granola-setup">
+      ${g.error ? `<p class="why">${esc(g.error)}</p>` : ''}
+      <p>Connect Granola to pull your enhanced notes in automatically. You approve DayTask once in your browser; it works with every Granola plan.</p>
+      <div><button type="button" class="primary" data-act="granola-connect">Connect Granola</button></div>
+    </div>`;
+  }
+  let line;
+  if (g.syncing) line = g.total ? `Getting notes from Granola… ${g.done} of ${g.total}` : 'Checking Granola for new notes…';
+  else if (g.error) line = `Granola sync failed: ${g.error}`;
+  else if (g.lastSync) {
+    line = `Checked Granola at ${clockOf(g.lastSync)}${g.added ? ` · ${g.added} new` : ''}`;
+    if (g.limited) line += ". Granola's hourly limit was reached; the rest comes in a later sync";
+  } else line = 'Granola is connected.';
+  return `<div class="granola-bar${g.error ? ' error' : ''}" role="status">
+    <span>${esc(line)}</span>
+    <span class="granola-tools">
+      <button type="button" class="plain" data-act="granola-sync" ${g.syncing ? 'disabled' : ''}>Sync now</button>
+      <button type="button" class="link" data-act="granola-connect">Granola account</button>
+    </span>
+  </div>`;
+}
+
+function notesListHtml() {
+  const cats = state.settings.noteCategories;
+  const list = filterNotes(state.notes, { category: state.notesFilter, query: state.notesQuery, categories: cats, textMatches: state.notesTextMatches });
+  if (!list.length) {
+    const any = state.notes.some((n) => !n.deletedAt);
+    return `<p class="empty">${!any ? 'No meeting notes yet.' : state.notesQuery.trim() ? 'No notes match that search.' : 'No notes in this category.'}</p>`;
+  }
+  return groupNotesByMonth(list, tz()).map((g) => `
+    <section class="note-month">
+      <h3>${esc(g.label)} <span class="count">${g.notes.length}</span></h3>
+      <ul class="note-list">${g.notes.map((n) => {
+        const cat = categoryName(n.categoryId);
+        const meta = [noteWhen(n.meetingAt), peopleLabel(n)].filter(Boolean).join(' · ');
+        return `<li><button type="button" class="note-row" data-act="note-open" data-note="${esc(n.id)}">
+          <span class="note-title">${esc(n.title || 'Untitled meeting')}</span>
+          <span class="note-meta">${esc(meta)}${cat && state.notesFilter === 'all' ? ` <span class="note-cat">${esc(cat)}</span>` : ''}</span>
+        </button></li>`;
+      }).join('')}</ul>
+    </section>`).join('');
+}
+
+function categoryEditorHtml() {
+  const cats = state.settings.noteCategories;
+  return `<div class="cat-editor result">
+    <h3>Categories</h3>
+    ${cats.length ? `<ul>${cats.map((c) => `<li>
+      <input type="text" data-cat-name="${esc(c.id)}" value="${esc(c.name)}" maxlength="${MAX_CATEGORY_LENGTH}" aria-label="Category name">
+      <button type="button" class="plain" data-act="cat-delete" data-cat="${esc(c.id)}" title="Delete this category (its notes become Uncategorized)">Delete</button>
+    </li>`).join('')}</ul>` : '<p class="why">No categories yet.</p>'}
+    <div class="cat-new">
+      <input type="text" data-cat-new placeholder="New category" maxlength="${MAX_CATEGORY_LENGTH}" aria-label="New category name">
+      <button type="button" class="primary" data-act="cat-add">Add</button>
+    </div>
+    <p class="why">Rename a category by editing its name. A new note in a Granola folder with the same name as a category goes into that category on its own.</p>
+    <div><button type="button" class="link" data-act="cats-edit">Done</button></div>
+  </div>`;
+}
+
+function notesHtml() {
+  const cats = state.settings.noteCategories;
+  if (state.notesFilter !== 'all' && state.notesFilter !== 'none' && !cats.some((c) => c.id === state.notesFilter)) state.notesFilter = 'all';
+  const counts = categoryCounts(state.notes, cats);
+  const chip = (val, label, n) =>
+    `<button type="button" class="chip" data-act="notes-filter" data-val="${esc(val)}" aria-pressed="${state.notesFilter === val}">${esc(label)} <span class="count">${n}</span></button>`;
+  const body = !state.notesLoaded
+    ? `<p class="empty">${esc(state.notesError || 'Loading notes…')}</p>`
+    : notesListHtml();
+  return `
+  <div class="panel notes">
+    <h2>Meeting notes</h2>
+    ${granolaStatusHtml()}
+    <input type="search" data-notes-query value="${esc(state.notesQuery)}" placeholder="Search titles, people and note text" aria-label="Search meeting notes">
+    <div class="chips" role="group" aria-label="Category">
+      ${chip('all', 'All', counts.all)}
+      ${cats.map((c) => chip(c.id, c.name, counts[c.id] || 0)).join('')}
+      ${chip('none', 'Uncategorized', counts.none)}
+      <button type="button" class="link" data-act="cats-edit" aria-expanded="${state.catEditing}">${cats.length ? 'Edit categories' : 'Add categories'}</button>
+    </div>
+    ${state.catEditing ? categoryEditorHtml() : ''}
+  </div>
+  <div id="notes-list">${body}</div>`;
+}
+
+function noteDetailHtml() {
+  const n = noteById(state.noteOpen);
+  if (!n) return '';
+  const t = state.noteText[n.id];
+  const ready = t && !t.loading && !t.error;
+  const cats = state.settings.noteCategories;
+  const people = (n.attendees || []).map((a) => a.name || a.email).filter(Boolean);
+  const editing = state.noteEdit?.id === n.id;
+  const edited = ready && typeof t.editedSummary === 'string';
+  let text;
+  if (!t || t.loading) text = '<p class="empty">Loading the notes…</p>';
+  else if (t.error) text = `<p class="empty">${esc(t.error)}</p>`;
+  else if (editing) {
+    const draft = state.noteEdit.text;
+    text = `<div class="note-edit">
+      <textarea data-note-edit aria-label="Edit the enhanced notes" spellcheck="true" rows="${Math.min(40, Math.max(10, draft.split('\n').length + 2))}">${esc(draft)}</textarea>
+      <p class="hint">Fix names, add or change action items. Bullets start with “- ”, headings with “### ”, and an action item is yours when it reads like “${esc(state.settings.granolaAliases[0] || 'Your name')}: do the thing”. Your edits stay in DayTask; Granola isn't changed.</p>
+      <div class="note-edit-buttons">
+        <button type="button" class="primary" data-act="note-edit-save">Save</button>
+        <button type="button" class="plain" data-act="note-edit-cancel">Cancel</button>
+      </div>
+    </div>`;
+  } else {
+    const showOriginal = edited && state.noteShowOriginal;
+    const body = showOriginal ? t.summary : shownSummary(t);
+    text = edited ? `<p class="note-edited">${showOriginal ? "Showing Granola's version." : 'Edited in DayTask.'}
+        <button type="button" class="link" data-act="note-show-original">${showOriginal ? 'Show my edits' : "Show Granola's version"}</button>
+        <button type="button" class="link" data-act="note-revert">Undo my edits</button></p>` : '';
+    text += `<article class="md">${renderMarkdown(body) || '<p class="empty">No enhanced notes for this meeting yet. Use Edit to add some.</p>'}</article>`;
+    if (t.privateNotes.trim()) text += `<details class="my-notes"><summary>My notes</summary><article class="md">${renderMarkdown(t.privateNotes)}</article></details>`;
+  }
+  return `
+  <div class="panel note-detail">
+    <div><button type="button" class="link" data-act="note-back">‹ All notes</button></div>
+    <h2>${esc(n.title || 'Untitled meeting')}</h2>
+    <p class="note-sub">${esc(noteWhen(n.meetingAt, true))}${people.length ? `<br>${esc(people.join(', '))}` : ''}</p>
+    <label class="note-cat-pick">Category
+      <select data-note-cat="${esc(n.id)}">
+        <option value="">Uncategorized</option>
+        ${cats.map((c) => `<option value="${esc(c.id)}" ${n.categoryId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+      </select>
+    </label>
+    ${editing ? '' : `<div class="note-actions">
+      <button type="button" class="plain" data-act="note-edit" data-note="${esc(n.id)}" ${ready ? '' : 'disabled'}>Edit</button>
+      <button type="button" class="plain" data-act="note-tasks" data-note="${esc(n.id)}" ${ready ? '' : 'disabled'}>Add my action items to Tasks</button>
+      ${n.webUrl ? `<a class="plain" href="${esc(n.webUrl)}" target="_blank" rel="noopener noreferrer">Open in Granola</a>` : ''}
+      <button type="button" class="plain danger-text" data-act="note-remove" data-note="${esc(n.id)}">Remove</button>
+    </div>`}
+    ${text}
+  </div>`;
+}
+
+async function openNote(id, { keepScroll = false } = {}) {
+  if (!noteById(id)) return;
+  state.noteOpen = id;
+  state.catEditing = false;
+  if (!state.noteText[id] || state.noteText[id].error) {
+    state.noteText[id] = { loading: true };
+    render({ force: true });
+    try { state.noteText[id] = await sync.loadNoteText(id); } catch (err) {
+      state.noteText[id] = { error: navigator.onLine ? `Couldn't load the notes: ${err.message}` : 'Reading a note needs a connection.' };
+    }
+  }
+  if (state.noteOpen === id) { render({ force: true }); if (!keepScroll) window.scrollTo(0, 0); }
+}
+
+function setNoteCategory(id, categoryId) {
+  const n = noteById(id);
+  if (!n || n.categoryId === categoryId) return;
+  n.categoryId = categoryId;
+  sync.updateNote(id, { categoryId });
+  toast(categoryId ? `Moved to ${categoryName(categoryId)}` : 'Moved to Uncategorized');
+}
+
+function removeNote(id) {
+  const n = noteById(id);
+  if (!n) return;
+  n.deletedAt = new Date().toISOString();
+  sync.updateNote(id, { deletedAt: n.deletedAt });
+  state.noteOpen = null;
+  render({ force: true });
+  toast('Note removed from DayTask. It stays in Granola.', { label: 'Undo', run: () => {
+    n.deletedAt = null;
+    sync.updateNote(id, { deletedAt: null });
+    render({ force: true });
+  } });
+}
+
+/** Run the note's text through the Granola import, as if it had been pasted on the Import tab. */
+function noteToTasks(id) {
+  const n = noteById(id);
+  const t = state.noteText[id];
+  if (!n || !t || t.loading || t.error) return;
+  const day = n.meetingAt ? new Date(n.meetingAt).toLocaleDateString('en-CA', { timeZone: tz() }) : state.sched.today;
+  state.view = 'import';
+  doImport([], { text: shownSummary(t), meetingTitle: n.title, meetingDate: day }); // your edits, if you made any
+}
+
+// ---- Editing a note's enhanced notes. The edit is saved beside Granola's text (edited_summary),
+// so a later Granola sync never overwrites it, and Undo my edits brings Granola's version back.
+function startNoteEdit(id) {
+  const t = state.noteText[id];
+  if (!t || t.loading || t.error) return;
+  state.noteEdit = { id, text: shownSummary(t), start: shownSummary(t) };
+  focusAfterRender = 'textarea[data-note-edit]';
+  render({ force: true });
+}
+/** Leaving the note: fine unless there are unsaved edits and the person wants to keep them. */
+function leaveNoteEdit() {
+  const e = state.noteEdit;
+  if (!e) return true;
+  if (e.text !== e.start && !confirm('Discard your changes to these notes?')) return false;
+  state.noteEdit = null;
+  return true;
+}
+function cancelNoteEdit() {
+  const e = state.noteEdit;
+  if (e && e.text !== e.start && !confirm('Discard your changes to these notes?')) return;
+  state.noteEdit = null;
+  render({ force: true });
+}
+function saveNoteEdit() {
+  const e = state.noteEdit;
+  const t = e && state.noteText[e.id];
+  if (!t) return;
+  const box = document.querySelector('textarea[data-note-edit]');
+  if (box) e.text = box.value;
+  const editedSummary = editToStore(e.text, t.summary);
+  t.editedSummary = editedSummary;
+  sync.updateNote(e.id, { editedSummary });
+  state.noteEdit = null;
+  state.noteShowOriginal = false;
+  document.activeElement?.blur();
+  render({ force: true });
+  toast(editedSummary === null ? "Back to Granola's version" : 'Notes saved');
+}
+function revertNoteEdit(id) {
+  const t = state.noteText[id];
+  if (!t || typeof t.editedSummary !== 'string') return;
+  if (!confirm("Undo your edits and go back to Granola's version of these notes?")) return;
+  const mine = t.editedSummary;
+  t.editedSummary = null;
+  sync.updateNote(id, { editedSummary: null });
+  state.noteShowOriginal = false;
+  render({ force: true });
+  toast("Back to Granola's version", { label: 'Undo', run: () => {
+    t.editedSummary = mine;
+    sync.updateNote(id, { editedSummary: mine });
+    render({ force: true });
+  } });
+}
+
+function onNotesSearch(value) {
+  state.notesQuery = value;
+  state.notesTextMatches = null;
+  const list = $('#notes-list');
+  if (list && state.notesLoaded) list.innerHTML = notesListHtml(); // just the list, so the search box keeps its cursor
+  clearTimeout(notesSearchTimer);
+  const q = value.trim();
+  const mine = ++notesSearchSeq;
+  if (q.length < 3) return;
+  notesSearchTimer = setTimeout(async () => {
+    try {
+      const ids = await sync.searchNoteText(q);
+      if (mine !== notesSearchSeq) return; // typed more since
+      state.notesTextMatches = new Set(ids);
+      const el = $('#notes-list');
+      if (el && state.view === 'notes' && !state.noteOpen) el.innerHTML = notesListHtml();
+    } catch { /* offline: titles and people still match */ }
+  }, 350);
+}
+
+// Categories are part of settings, so they reach every device the usual way.
+function saveCategories(list) {
+  const next = normalizeSettings({ ...state.settings, noteCategories: list });
+  state.settings = next;
+  return guarded(() => db.saveSettings(next));
+}
+function addCategory(input) {
+  const name = input.value.replace(/\s+/g, ' ').trim();
+  const cats = state.settings.noteCategories;
+  if (!name) { input.focus(); return; }
+  if (cats.length >= MAX_CATEGORIES) { toast(`${MAX_CATEGORIES} categories at most.`); return; }
+  const same = cats.find((c) => c.name.toLowerCase() === name.toLowerCase());
+  if (same) { toast(`“${same.name}” is already a category.`); return; }
+  saveCategories([...cats, { id: entryId(), name }]);
+  input.value = '';
+  focusAfterRender = '[data-cat-new]';
+  render({ force: true });
+}
+function renameCategory(id, input) {
+  const name = input.value.replace(/\s+/g, ' ').trim();
+  const cats = state.settings.noteCategories;
+  const cat = cats.find((c) => c.id === id);
+  if (!cat || name === cat.name) return;
+  const same = cats.find((c) => c.id !== id && c.name.toLowerCase() === name.toLowerCase());
+  if (!name || same) {
+    toast(same ? `“${same.name}” is already a category.` : 'A category needs a name. Use Delete to remove it.');
+    input.value = cat.name;
+    return;
+  }
+  saveCategories(cats.map((c) => (c.id === id ? { ...c, name } : c)));
+  render({ force: true });
+}
+function deleteCategory(id) {
+  const cat = state.settings.noteCategories.find((c) => c.id === id);
+  if (!cat) return;
+  const inIt = state.notes.filter((n) => n.categoryId === id && !n.deletedAt);
+  if (inIt.length && !confirm(`Delete the ${cat.name} category? Its ${inIt.length} note${inIt.length === 1 ? '' : 's'} will be Uncategorized.`)) return;
+  for (const n of state.notes.filter((x) => x.categoryId === id)) { n.categoryId = null; sync.updateNote(n.id, { categoryId: null }); }
+  if (state.notesFilter === id) state.notesFilter = 'all';
+  saveCategories(state.settings.noteCategories.filter((c) => c.id !== id));
+  render({ force: true });
+}
+
+// ---- Granola sync (desktop only). The page says where to resume; the shell fetches and sends
+// batches oldest change first, so a sync that stops halfway picks up after the last saved note.
+function requestGranolaSync({ manual = false } = {}) {
+  const g = state.granola;
+  if (!host.available || g.syncing) return;
+  if (!g.connected) { if (manual) host.granolaConnect(); return; }
+  if (!state.notesLoaded) { if (manual) toast(state.notesError || 'Notes are still loading.'); return; }
+  if (!navigator.onLine) { if (manual) toast("You're offline."); return; }
+  Object.assign(g, { syncing: true, done: 0, total: 0, added: 0, error: null, limited: false });
+  granolaBatchFailed = null;
+  host.granolaSync(latestGranolaUpdate(state.notes));
+  if (state.view === 'notes') render();
+}
+
+async function saveGranolaBatch(m) {
+  const g = state.granola;
+  if (granolaBatchFailed) return;
+  const plan = planGranolaSave(parseMcpMeetings(m.meetings), state.notes, state.settings.noteCategories, entryId);
+  try {
+    await sync.saveGranolaNotes(plan);
+    // Keep the list current without a reload: its newest update is where the next sync resumes.
+    for (const row of plan.inserts) state.notes.push({ ...row, deletedAt: null });
+    for (const { id, patch } of plan.updates) {
+      const n = noteById(id);
+      if (n) Object.assign(n, patch);
+      const t = state.noteText[id];
+      if (t && !t.loading && !t.error) Object.assign(t, { summary: patch.summary, privateNotes: patch.privateNotes }); // your edit (editedSummary) stays
+    }
+    g.added += plan.inserts.length;
+  } catch (err) {
+    granolaBatchFailed = err;
+  }
+  g.done = m.done ?? g.done;
+  g.total = m.total ?? g.total;
+  if (state.view === 'notes') render();
+}
+
+async function finishGranolaSync(m) {
+  const g = state.granola;
+  g.syncing = false;
+  g.lastSync = new Date();
+  g.error = granolaBatchFailed ? `couldn't save to Supabase (${granolaBatchFailed.message})` : (m.error || null);
+  g.limited = !g.error && !!m.limited;
+  granolaBatchFailed = null;
+  if (g.added) toast(`${g.added} new meeting note${g.added === 1 ? '' : 's'} from Granola`);
+  await loadNotes();
+  render();
+}
+
 // ---------------------------------------------------------------- Granola import
 async function doImport(force, payload = null) {
   const input = payload || {
@@ -2135,10 +2577,15 @@ async function startApp(uid) {
     scheduleReload();
   });
   window.addEventListener('online', scheduleReload);
+  window.addEventListener('online', () => { if (!state.notesLoaded) scheduleNotesReload(); });
   await reload();
   askAboutExtension();
+  loadNotes().then(() => requestGranolaSync());
   unsubscribe?.();
-  unsubscribe = store.subscribe(scheduleReload, (ok) => { state.online = ok; renderBand(); });
+  unsubscribe = store.subscribe(
+    (change) => (change?.table === 'meeting_notes' ? scheduleNotesReload() : scheduleReload()),
+    (ok) => { state.online = ok; renderBand(); });
+  setInterval(() => requestGranolaSync(), GRANOLA_SYNC_MS);
   setInterval(() => guarded(async () => { await applySchedule(); render(); }), 60_000);
   setInterval(tickTimer, 1000);
   setInterval(scheduleReload, 5 * 60_000);
@@ -2161,6 +2608,8 @@ async function main() {
   wireStatusMenu();
   for (const b of document.querySelectorAll('.tabs button')) {
     b.addEventListener('click', () => {
+      if (state.noteEdit && !leaveNoteEdit()) return; // unsaved edits: stay
+      if (b.dataset.view === 'notes' && state.view === 'notes') state.noteOpen = null; // Notes again: back to the list
       state.view = b.dataset.view;
       state.expandedId = null;
       if (settingsDirty) applyTheme(state.settings); // leaving Settings without saving discards the edits and preview
@@ -2176,6 +2625,16 @@ async function main() {
     maxWidth: (m) => { state.desktopWidth = { value: m.value, min: m.min, max: m.max, default: m.default }; if (state.sched) render(); },
     // Reserved hook for a future automatic Granola source in the desktop shell.
     granolaNotes: (m) => doImport([], { text: m.text || '', meetingTitle: m.title || '', meetingDate: m.date || state.sched?.today }),
+    granolaStatus: (m) => {
+      const was = state.granola.connected;
+      state.granola.connected = !!m.connected;
+      state.granola.plan = m.plan || null;
+      if (m.connected && !was) state.granola.error = null; // a fresh connection clears "sign-in expired"
+      if (state.sched) render();
+      if (!was && m.connected) requestGranolaSync(); // just connected: fetch now (at startup, once notes have loaded)
+    },
+    granolaApiNotes: (m) => { granolaChain = granolaChain.then(() => saveGranolaBatch(m)); },
+    granolaApiDone: (m) => { granolaChain = granolaChain.then(() => finishGranolaSync(m)); },
   });
 
   if (!store.isConfigured()) {

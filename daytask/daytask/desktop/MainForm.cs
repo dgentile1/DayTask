@@ -280,7 +280,7 @@ internal sealed class MainForm : Form
 
     private void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
-        if (e.IsSuccess) { PostTopMost(); PostMaxWidth(); PostShell(); return; }
+        if (e.IsSuccess) { PostTopMost(); PostMaxWidth(); PostShell(); PostGranolaStatus(); return; }
         var url = System.Net.WebUtility.HtmlEncode(_appUrl);
         _web.CoreWebView2.NavigateToString($"""
             <html><body style="font-family:Segoe UI,sans-serif;padding:24px;color:#16202A">
@@ -301,7 +301,12 @@ internal sealed class MainForm : Form
             switch (type.GetString())
             {
                 case "toggleTopMost": SetTopMost(!TopMost); break;
-                case "hello": PostTopMost(); PostMaxWidth(); PostShell(); break;
+                case "hello": PostTopMost(); PostMaxWidth(); PostShell(); PostGranolaStatus(); break;
+                case "granolaConnect": BeginInvoke(ShowGranolaSignIn); break; // not from inside WebView2's event
+                case "granolaSync":
+                    _ = SyncGranolaAsync(doc.RootElement.TryGetProperty("since", out var since) && since.ValueKind == JsonValueKind.String
+                        ? since.GetString() : null);
+                    break;
                 case "setMaxWidth":
                     if (doc.RootElement.TryGetProperty("value", out var v) && v.TryGetInt32(out var px)) SetMaxWidth(px);
                     break;
@@ -347,6 +352,69 @@ internal sealed class MainForm : Form
         {
             type = "maxWidth", value = ContentWidth, min = MinContentWidth, max = MaxContentWidth, @default = ContentMaxWidth,
         }));
+
+    // ---- Granola meeting notes. The page asks for a sync and says where to resume (the newest
+    // Granola update it has); the shell holds the Granola sign-in, fetches through Granola's MCP
+    // server, and hands the meetings over in batches. Saving them to Supabase is the page's job,
+    // as for everything else.
+    private bool _granolaSyncing;
+
+    private void PostGranolaStatus()
+    {
+        var login = GranolaLoginStore.Load();
+        _web.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(new
+        {
+            type = "granolaStatus", connected = login is not null, plan = login?.Plan, syncing = _granolaSyncing,
+        }));
+    }
+
+    private void ShowGranolaSignIn()
+    {
+        using var dialog = new GranolaSignInForm(_state);
+        dialog.ShowDialog(this);
+        PostGranolaStatus();
+    }
+
+    private async Task SyncGranolaAsync(string? since)
+    {
+        if (_granolaSyncing) return;
+        var login = GranolaLoginStore.Load();
+        if (login is null) { PostGranolaStatus(); PostGranolaDone(0, "Granola isn't connected", false); return; }
+        _granolaSyncing = true;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(30));
+            var tokens = await GranolaAuth.RefreshAsync(login, cts.Token);
+            if (!string.IsNullOrEmpty(tokens.RefreshToken) && tokens.RefreshToken != login.RefreshToken)
+                GranolaLoginStore.Save(login with { RefreshToken = tokens.RefreshToken }); // Granola may rotate it
+            var mcp = new GranolaMcp(tokens.AccessToken);
+            await mcp.InitializeAsync(cts.Token);
+            var result = await GranolaSync.RunAsync(mcp, since, (meetings, done, total) =>
+            {
+                _web.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "granolaApiNotes", meetings, done, total }));
+                return Task.CompletedTask;
+            }, cts.Token);
+            PostGranolaDone(result.Fetched, null, result.Limited);
+        }
+        catch (GranolaRateLimitedException) { PostGranolaDone(0, null, true); }
+        catch (GranolaSignedOutException ex)
+        {
+            GranolaLoginStore.Remove();
+            PostGranolaStatus();
+            PostGranolaDone(0, ex.Message, false);
+        }
+        catch (GranolaException ex) { PostGranolaDone(0, ex.Message, false); }
+        catch (OperationCanceledException) { PostGranolaDone(0, "took too long; it will carry on next time", false); }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException or IOException or System.Security.Cryptography.CryptographicException)
+        {
+            PostGranolaDone(0, $"something unexpected happened ({ex.Message})", false);
+        }
+        finally { _granolaSyncing = false; }
+    }
+
+    /// <summary>limited: Granola's hourly limit stopped the sync early; the rest comes next time.</summary>
+    private void PostGranolaDone(int count, string? error, bool limited) =>
+        _web.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "granolaApiDone", count, error, limited }));
 
     private void ShowNotification(string? title, string? body)
     {

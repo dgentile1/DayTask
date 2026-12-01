@@ -97,6 +97,8 @@ button { cursor: pointer; }
   border-bottom: 3px solid transparent;
 }
 .tabs button[aria-current="page"] { color: var(--ink); font-weight: 700; border-bottom-color: currentColor; }
+/* Six tabs: smaller labels on the narrowest windows and phones so none is cut off. */
+@media (max-width: 420px) { .tabs button { flex: 1 1 auto; font-size: .85rem; padding: 10px 1px; } }
 
 /* Add form */
 .add { padding: 12px 14px; background: var(--surface); border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
@@ -559,3 +561,75 @@ html { scroll-padding-top: calc(env(safe-area-inset-top, 0px) + var(--topbar-h, 
 .timer-running .tr-time { flex: none; font-variant-numeric: tabular-nums; color: var(--danger); font-weight: 700; }
 .timer-running .tr-stop button { flex: none; padding: 4px 10px; }
 .band .band-timer .bt-more { background: var(--danger); color: #fff; border-radius: 999px; padding: 0 6px; font-size: .72rem; }
+
+/* Notes tab: Granola meeting notes */
+.notes input[type="search"] { margin: 0; }
+.notes-hint { margin: 0; }
+.granola-setup p { margin: 0 0 8px; }
+.granola-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px;
+  font-size: .9rem; color: var(--muted);
+}
+.granola-bar.error { color: var(--danger); }
+.granola-tools { display: flex; align-items: center; gap: 8px; }
+.granola-tools .plain { padding: 3px 10px; font-size: .85rem; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chip {
+  border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 3px 11px; font-size: .9rem;
+}
+.chip .count { color: var(--muted); font-size: .8rem; }
+.chip[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.chip[aria-pressed="true"] .count { color: inherit; opacity: .8; }
+.cat-editor ul { list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 6px; }
+.cat-editor li, .cat-new { display: flex; gap: 6px; align-items: center; margin: 0; }
+.cat-editor li input, .cat-new input { flex: 1; min-width: 0; padding: 6px 9px; }
+.cat-editor .why { margin: 8px 0 4px; }
+.note-month { margin-top: 14px; }
+.note-month h3 { font-size: .95rem; margin: 0 14px 6px; display: flex; gap: 8px; align-items: baseline; }
+.note-month h3 .count { color: var(--muted); font-weight: 400; font-size: .85rem; }
+.note-list { list-style: none; margin: 0; padding: 0; background: var(--surface); border-top: 1px solid var(--line); }
+.note-list li { border-bottom: 1px solid var(--line); }
+.note-row {
+  display: grid; gap: 2px; width: 100%; text-align: left; border: 0; background: none; padding: 10px 14px;
+}
+.note-row:hover { background: var(--paper); }
+.note-title { font-weight: 700; overflow-wrap: anywhere; }
+.note-meta { color: var(--muted); font-size: .85rem; }
+.note-cat { border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; margin-left: 4px; font-size: .8rem; white-space: nowrap; }
+.note-detail h2 { font-size: 1.25rem; overflow-wrap: anywhere; }
+.note-sub { margin: 0; color: var(--muted); font-size: .9rem; }
+.panel .note-cat-pick { display: flex; align-items: center; gap: 8px; color: var(--ink); }
+.note-cat-pick select {
+  background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: 5px 8px; min-width: 0; max-width: 100%;
+}
+.note-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+a.plain { color: inherit; text-decoration: none; display: inline-block; }
+.plain:disabled { opacity: .5; cursor: default; }
+.danger-text { color: var(--danger); }
+.granola-key-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; font-size: .95rem; }
+.md {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 14px 10px;
+  overflow-wrap: anywhere; line-height: 1.5;
+}
+.md h2, .md h3, .md h4, .md h5, .md h6 { margin: 14px 0 4px; line-height: 1.25; }
+.md h2 { font-size: 1.15rem; }
+.md h3 { font-size: 1.05rem; }
+.md h4, .md h5, .md h6 { font-size: .98rem; }
+.md p { margin: 8px 0; }
+.md ul, .md ol { margin: 4px 0; padding-left: 22px; }
+.md li { margin: 3px 0; }
+.md li > ul, .md li > ol { margin: 2px 0; }
+.md a { color: var(--work-text); }
+.md code { background: var(--paper); border-radius: 4px; padding: 0 4px; font-size: .9em; }
+.md blockquote { margin: 8px 0; padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
+.md .md-box { color: var(--muted); }
+.md .md-box.done { color: var(--home-text); }
+.my-notes summary { cursor: pointer; color: var(--muted); padding: 4px 0; }
+.my-notes .md { margin-top: 6px; }
+.note-edit { display: grid; gap: 8px; }
+.note-edit textarea { font: .95rem/1.5 ui-monospace, 'Cascadia Mono', Consolas, monospace; background: var(--surface); min-height: 240px; }
+.note-edit .hint { margin: 0; }
+.note-edit-buttons { display: flex; gap: 8px; }
+.note-edited { margin: 0; color: var(--muted); font-size: .9rem; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.note-edited .link { padding: 0 2px; font-size: .9rem; }

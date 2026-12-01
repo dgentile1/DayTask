@@ -37,6 +37,11 @@ internal sealed class DesktopState
     /// if the window reopens somewhere scaled differently. Null for state saved before 1.2.0.
     /// </summary>
     public int? Dpi { get; set; }
+    /// <summary>
+    /// DayTask's registration with Granola's sign-in server, made the first time you connect Granola.
+    /// Identifies the app, not you; the sign-in itself is in granola-login.bin, encrypted.
+    /// </summary>
+    public string? GranolaClientId { get; set; }
 
     private static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DayTask", "desktop-state.json");

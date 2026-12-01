@@ -73,6 +73,29 @@ To check before building an automatic source:
 2. If a Zapier (or similar) trigger exists, add a Supabase Edge Function that receives it and calls the same parser; the parser is plain JavaScript and runs there unchanged.
 3. If only the local cache is available, add a reader to the desktop shell that posts `granolaNotes` to the web view, and accept that it may break on Granola updates.
 
+### Meeting notes (Notes tab)
+
+Granola's enhanced notes are kept in DayTask so you can read them later on any device and sort them into categories.
+
+Checked on 2026-11-30 and 2026-12-01:
+
+- Granola now **encrypts** its local cache (`%APPDATA%\Granola\cache-v6.json.enc`) and database (`granola.db`), so the old approach of reading `cache-v3.json` no longer works and isn't used.
+- Granola's REST API (docs.granola.ai) needs a personal API key, and those are only for **Business or Enterprise** plans.
+- Granola's official **MCP server** (`https://mcp.granola.ai/mcp`) works on **every plan**. It signs in with OAuth: DayTask registers itself (dynamic client registration) and uses a **device code**, so there's no key to create. `search_meetings` with `updated_after` lists meetings whose notes changed; `get_meetings` returns each one's enhanced notes (Markdown `<summary>`), your own notes, attendees, Granola folders and a link. The free plan sees the last 30 days of meetings and allows 10 `get_meetings` calls an hour (up to 10 meetings each).
+
+How it works:
+
+1. Settings, Granola (desktop app) or the Notes tab: **Connect Granola**. The desktop app opens Granola's sign-in page in your browser with a code; check the code matches and approve DayTask. The sign-in (a refresh token) is saved in `%APPDATA%\DayTask\granola-login.bin`, encrypted with Windows DPAPI for your Windows account. It never goes to the web page, Supabase or the phone. **Granola account** / **Manage** shows the connection and has Disconnect, which also tells Granola to forget it.
+2. When the desktop app opens, every 15 minutes, and on **Sync now**, the page tells the shell the newest Granola update it already has. The shell asks MCP for meetings changed after that, reads them oldest change first, and hands them back in batches. If Granola's hourly limit is reached, it keeps what it read, says so on the Notes tab, and the next sync carries on from there.
+3. The page saves them in the `meeting_notes` table (migration `010_meeting_notes.sql`). New notes are added. A note Granola changed is updated. Your category, and a note you removed, are never overwritten. If a save fails partway, the next sync carries on from the last note that was saved.
+4. The phone reads the same table, so notes appear there too; only the desktop app fetches from Granola.
+
+On the Notes tab: notes are listed by month, newest first. Search covers titles, attendees and category names, and also the notes' text when online. Category chips filter the list. **Add categories** / **Edit categories** adds, renames and deletes them. Categories are stored with your settings, so they sync to every device. Deleting a category makes its notes Uncategorized. A new note in a Granola folder with the same name as one of your categories goes straight into that category. Open a note to read it, with your own Granola notes under **My notes**. From there you can change its category, **Edit** it, send its action items through the import below (**Add my action items to Tasks**), open it in Granola, or **Remove** it from DayTask (Undo is offered; the note stays in Granola).
+
+**Editing a note.** **Edit** opens the enhanced notes as text (Markdown: `- ` bullets, `### ` headings). Fix a name or an owner, for example change `- Send the quote by Friday` to `- Derrick: Send the quote by Friday`, then **Save** (or Ctrl+Enter) and press **Add my action items to Tasks**, which reads your edited version. Edits are stored in DayTask only (`edited_summary`, migration `011_note_edits.sql`); Granola isn't changed. They're kept beside Granola's text, so a later Granola sync never overwrites them. An edited note says **Edited in DayTask**, with **Show Granola's version** to compare and **Undo my edits** to go back. Search also covers your edited text.
+
+Code: `desktop/GranolaSync.cs` (sign-in, encrypted login store, MCP client, sync, Granola window), `web/js/integrations/granola/notes.js` (what to keep, filtering, grouping; pure, tested), `web/js/core/markdown.js` (safe Markdown rendering; tested).
+
 ### How the import reads notes
 
 It looks for an action-items heading (Action Items, Next Steps, To-dos, Follow-ups, with or without `#`) and reads bullets until the next section. Owners are recognised as `Derrick: …`, `Derrick to …`, `… (Derrick)`, `[Derrick] …`, `@Derrick`, a `**Derrick**` label, or a `- Derrick` bullet with items indented under it. Indented sub-bullets become the task's note, along with the meeting title. Checked-off items (`[x]`) are skipped. `by Friday`, `tomorrow`, `by 11/5`, `by Nov 5`, `EOD` and `next week` set the due date. `#work` or `#home` sets the list; otherwise the task lands in **Needs sorting** and asks Work or Home. Items for other people or with no owner are listed with an Add anyway button. Re-pasting the same notes doesn't create duplicates. If there's no action-items heading, only checkbox lines are read. The names that count as you are set in Settings.
@@ -99,6 +122,7 @@ daytask/
       core/colors.js            colour contrast for custom colours (pure)
       core/daily.js             daily (repeating) task rules (pure)
       core/timer.js             time tracking rules (pure)
+      core/markdown.js          meeting notes' Markdown to safe HTML (pure)
       theme.js                  applies theme and colours to the page
       data/store.js             Supabase reads, writes, realtime
       data/sync.js              offline-first layer: device copy, outbox, sending
@@ -107,8 +131,10 @@ daytask/
         parser.js               notes to action items (pure)
         importer.js             action items to tasks
         sources.js              import sources registry
+        notes.js                Granola MCP meetings to notes, categories, filtering (pure)
   desktop/                      Windows always-on-top shell
     DayTask.Desktop.csproj  Program.cs  MainForm.cs  DesktopSettings.cs  desktop.json
+    GranolaSync.cs              Granola MCP sign-in (device code, DPAPI), client, sync
   tests/
     schedule.test.js  granola.test.js     unit tests
     e2e/run.py  e2e/fake-supabase.js      browser test, two devices
@@ -123,7 +149,7 @@ daytask/
 4. Authentication settings: turn off new sign-ups so no one else can register.
 5. Project Settings, API: copy the Project URL and the anon public key.
 
-**Upgrading an existing database:** run the files in `supabase/migrations/` you haven't run yet, in order, in the SQL Editor: `002_optional_due_date.sql` (optional due dates), `003_subtasks.sql` (subtasks), `004_start_date.sql` (start dates), `005_daily_tasks.sql` (daily tasks), `006_status.sql` (status), `007_time_tracking.sql` (time tracking: a new table), `008_subtask_timers.sql` (subtask timers) and `009_app_list.sql` (App list). Running the updated `schema.sql` again does the same thing.
+**Upgrading an existing database:** run the files in `supabase/migrations/` you haven't run yet, in order, in the SQL Editor: `002_optional_due_date.sql` (optional due dates), `003_subtasks.sql` (subtasks), `004_start_date.sql` (start dates), `005_daily_tasks.sql` (daily tasks), `006_status.sql` (status), `007_time_tracking.sql` (time tracking: a new table), `008_subtask_timers.sql` (subtask timers), `009_app_list.sql` (App list) and `010_meeting_notes.sql` (meeting notes: a new table) and `011_note_edits.sql` (editing meeting notes). Running the updated `schema.sql` again does the same thing.
 
 ### 2. Configure
 Put both values in `web/config.js`.
@@ -211,4 +237,8 @@ All rules live in `web/js/core/schedule.js`:
 - Subtasks are one level deep. Editing the same task's subtasks on two devices at the same moment keeps whichever save lands last.
 - Phone reminders appear only when you open the app. Notifications on a closed phone would need Web Push (a scheduled Supabase function plus a service worker), which is possible on the free tiers but not built yet.
 - If the desktop app stays open for days, it won't notify again until it's reopened (the due labels on tasks still update).
-- Granola import is manual until an integration is verified (see above).
+- Pasting notes on the Import tab only creates tasks; it doesn't save the notes on the Notes tab.
+- Meeting notes aren't kept on the device: the Notes tab needs a connection.
+- New meeting notes are fetched only while the desktop app is running (a scheduled Supabase function could do it with the PC off).
+- Granola's free plan only shares the last 30 days, so older meetings can't be brought in; from the first sync on, DayTask keeps every note it has saved.
+- The MCP sync was checked against live Granola responses (sign-in, search, the meeting format), but the full desktop sync hasn't run end to end against your account yet.

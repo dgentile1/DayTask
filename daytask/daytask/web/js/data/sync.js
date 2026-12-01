@@ -2,7 +2,7 @@
 // and sent to Supabase in order whenever there's a connection. Reads come from Supabase
 // when online, with unsent changes shown on top, and from the device cache when not.
 import * as store from './store.js';
-import { enqueue, applyOutbox, applyEntryOutbox, isRetryable, isDuplicate } from '../core/outbox.js';
+import { enqueue, applyOutbox, applyEntryOutbox, applyTableOutbox, isRetryable, isDuplicate } from '../core/outbox.js';
 import { addDays } from '../core/dates.js';
 
 const HISTORY_DAYS = 63; // time entries kept on hand: 9 weeks
@@ -108,6 +108,26 @@ export function insertEntry(entry) { queue({ kind: 'insert', table: 'time_entrie
 export function updateEntry(id, patch) { queue({ kind: 'update', table: 'time_entries', taskId: id, patch }); }
 export function deleteEntry(id) { queue({ kind: 'delete', table: 'time_entries', taskId: id }); }
 export function saveSettings(settings) { queue({ kind: 'settings', settings }); }
+/** Your own changes to a meeting note (its category, removing it). Granola's own content is saved by saveGranolaNotes. */
+export function updateNote(id, patch) { queue({ kind: 'update', table: 'meeting_notes', taskId: id, patch }); }
+
+// ---------------------------------------------------------------- meeting notes (online only)
+// Notes can be long, so they aren't kept on the device; the list needs a connection.
+
+/** Every meeting note's details (not its text), with your unsent changes on top. */
+export async function loadNotes() {
+  const notes = await store.loadNotes();
+  markReachable(true);
+  return applyTableOutbox(notes, outbox, 'meeting_notes');
+}
+export const loadNoteText = (id) => store.loadNoteText(id);
+export const searchNoteText = (text) => store.searchNoteText(text);
+/** A batch from Granola: new notes inserted, changed ones updated. Straight to the server (the batch just came over the internet). */
+export async function saveGranolaNotes({ inserts, updates }) {
+  await store.insertNotes(inserts);
+  for (const { id, patch } of updates) await store.updateNote(id, patch);
+  markReachable(true);
+}
 
 export function logImport(fingerprint, taskId) {
   if (cache) { cache.importFps = [...new Set([...(cache.importFps || []), fingerprint])]; write(CACHE_KEY, cache); }
@@ -130,6 +150,10 @@ export async function existingImportFingerprints(fps) {
 // ---------------------------------------------------------------- sending
 
 async function send(op) {
+  if (op.table === 'meeting_notes') {
+    if (op.kind === 'update') await store.updateNote(op.taskId, op.patch);
+    return;
+  }
   if (op.table === 'time_entries') {
     if (op.kind === 'insert') { try { await store.insertEntry(op.row); } catch (err) { if (!isDuplicate(err)) throw err; } }
     else if (op.kind === 'update') await store.updateEntry(op.taskId, op.patch);

@@ -89,12 +89,13 @@ export async function logImport(fingerprint, taskId) {
   check(await sb.from('import_log').upsert({ fingerprint, task_id: taskId }, { onConflict: 'user_id,fingerprint' }));
 }
 
-/** Live updates from other devices. onStatus receives true (connected) / false. */
+/** Live updates from other devices. onChange receives Supabase's payload ({ table, ... }); onStatus true (connected) / false. */
 export function subscribe(onChange, onStatus) {
   const channel = sb.channel('daytask-sync')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, onChange)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'user_settings' }, onChange)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'time_entries' }, onChange)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'meeting_notes' }, onChange)
     .subscribe((status) => onStatus(status === 'SUBSCRIBED'));
   return () => sb.removeChannel(channel);
 }
@@ -120,3 +121,49 @@ export async function loadEntries(fromDay) {
 export async function insertEntry(entry) { check(await sb.from('time_entries').insert(entryRow(entry))); }
 export async function updateEntry(id, patch) { check(await sb.from('time_entries').update(entryRow(patch)).eq('id', id)); }
 export async function deleteEntry(id) { check(await sb.from('time_entries').delete().eq('id', id)); }
+
+// ---------------------------------------------------------------- meeting notes
+// The list is loaded without the notes' text (it can be long); a note's text is fetched when it's opened.
+const NOTE_COLS = 'id,granola_id,title,meeting_at,attendees,web_url,granola_folders,granola_updated_at,category_id,deleted_at';
+const noteFromRow = (r) => ({
+  id: r.id, granolaId: r.granola_id, title: r.title ?? '', meetingAt: r.meeting_at, attendees: Array.isArray(r.attendees) ? r.attendees : [],
+  webUrl: r.web_url ?? null, granolaFolders: Array.isArray(r.granola_folders) ? r.granola_folders : [], granolaUpdatedAt: r.granola_updated_at,
+  categoryId: r.category_id ?? null, deletedAt: r.deleted_at ?? null,
+});
+const NOTE_MAP = { id: 'id', granolaId: 'granola_id', title: 'title', meetingAt: 'meeting_at', attendees: 'attendees', summary: 'summary',
+  privateNotes: 'private_notes', webUrl: 'web_url', granolaFolders: 'granola_folders', granolaUpdatedAt: 'granola_updated_at',
+  categoryId: 'category_id', deletedAt: 'deleted_at', editedSummary: 'edited_summary' };
+function noteRow(patch) {
+  const row = {};
+  for (const [k, v] of Object.entries(patch)) if (k in NOTE_MAP) row[NOTE_MAP[k]] = v;
+  return row;
+}
+/** Every note's details but not its text, removed ones included (the Granola sync needs them). */
+export async function loadNotes() {
+  const rows = [];
+  // PostgREST hands back at most 1000 rows a request.
+  for (let from = 0; ; from += 1000) {
+    const page = check(await sb.from('meeting_notes').select(NOTE_COLS).order('meeting_at', { ascending: false }).range(from, from + 999));
+    rows.push(...page);
+    if (page.length < 1000) break;
+  }
+  return rows.map(noteFromRow);
+}
+export async function loadNoteText(id) {
+  const r = check(await sb.from('meeting_notes').select('summary,private_notes,edited_summary').eq('id', id).single());
+  return { summary: r.summary ?? '', privateNotes: r.private_notes ?? '', editedSummary: r.edited_summary ?? null };
+}
+/** Ids of notes whose text contains `text` (case-insensitive). */
+export async function searchNoteText(text) {
+  const pattern = `%${String(text).replace(/[\\%_]/g, (c) => `\\${c}`)}%`; // LIKE wildcards typed in the search are literal
+  // Granola's text and your edited copy (two queries: an or= filter would need the pattern quoted).
+  const [granola, edited] = await Promise.all(['summary', 'edited_summary'].map(async (col) =>
+    check(await sb.from('meeting_notes').select('id').is('deleted_at', null).ilike(col, pattern).limit(500))));
+  return [...new Set([...granola, ...edited].map((r) => r.id))];
+}
+/** New notes from Granola. One that's already stored (same Granola id) is left as it is. */
+export async function insertNotes(notes) {
+  if (!notes.length) return;
+  check(await sb.from('meeting_notes').upsert(notes.map(noteRow), { onConflict: 'user_id,granola_id', ignoreDuplicates: true }));
+}
+export async function updateNote(id, patch) { check(await sb.from('meeting_notes').update(noteRow(patch)).eq('id', id)); }

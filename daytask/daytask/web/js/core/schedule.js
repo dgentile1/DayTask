@@ -1,4 +1,5 @@
 // Pure scheduling rules. No I/O here, so every rule is unit-tested in tests/.
+import { normalizeCategories } from '../integrations/granola/notes.js';
 import { addDays, localParts, weekdayOf } from './dates.js';
 import { normalizeColors } from './colors.js';
 import { isDaily, dailyShowsToday, dailyDoneToday } from './daily.js';
@@ -24,6 +25,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
                              //            its usual time and pressing it puts Work back on top
   workExtension: null,       // today's extension: { date, endTime: 'HH:MM', ended: bool }
   colors: {},                // custom colours by key (see core/colors.js); missing = default
+  noteCategories: [],        // meeting-note categories: [{ id, name }], in the order you set
 });
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -69,6 +71,7 @@ export function normalizeSettings(raw = {}) {
   s.workExtension = x && /^\d{4}-\d{2}-\d{2}$/.test(x.date) && HHMM.test(x.endTime)
     ? { date: x.date, endTime: x.endTime, ended: !!x.ended } : null;
   s.colors = normalizeColors(s.colors);
+  s.noteCategories = normalizeCategories(s.noteCategories);
   return s;
 }
 

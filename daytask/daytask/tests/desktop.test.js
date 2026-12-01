@@ -138,3 +138,26 @@ test('the installed app can update itself from a folder that survives a clean', 
   assert.ok(!url.toLowerCase().includes('bin'),
     `PublishUrl must not live in build output, got ${url}`);
 });
+
+test('Granola meeting-note sync is wired between the page and the shell', () => {
+  const cs = readFileSync(`${root}desktop/MainForm.cs`, 'utf8');
+  const granola = readFileSync(`${root}desktop/GranolaSync.cs`, 'utf8');
+  const hostJs = readFileSync(`${root}web/js/host.js`, 'utf8');
+  // page -> shell
+  for (const type of ['granolaSync', 'granolaConnect']) {
+    assert.match(hostJs, new RegExp(`type: '${type}'`));
+    assert.match(cs, new RegExp(`case "${type}":`));
+  }
+  // shell -> page
+  for (const type of ['granolaStatus', 'granolaApiNotes', 'granolaApiDone']) {
+    assert.match(cs, new RegExp(`type = "${type}"`));
+    assert.match(hostJs, new RegExp(`m\\.type === '${type}'`));
+  }
+  // Granola's official MCP server, signed in with a device code; the sign-in stays on this computer,
+  // sealed to this Windows account, and is never sent to the page.
+  assert.match(granola, /https:\/\/mcp\.granola\.ai\/mcp/);
+  assert.match(granola, /grant-type:device_code/);
+  assert.match(granola, /DataProtectionScope\.CurrentUser/);
+  assert.doesNotMatch(cs, /PostWebMessage[^;]*(RefreshToken|AccessToken)/);
+  assert.doesNotMatch(cs, /new \{[^}]*type = "granolaStatus"[^}]*(RefreshToken|AccessToken)/);
+});
