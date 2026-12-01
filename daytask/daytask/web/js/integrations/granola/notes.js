@@ -103,6 +103,24 @@ export function normalizeNoteCategories(list) {
   return out;
 }
 
+/** Categories put in the order of `ids` (dragged in Edit). Ones missing from `ids` keep their place at the end. */
+export function reorderCategories(list, ids) {
+  const byId = new Map(list.map((c) => [c.id, c]));
+  const out = [];
+  for (const id of ids) { const c = byId.get(id); if (c) { out.push(c); byId.delete(id); } }
+  return [...out, ...byId.values()];
+}
+
+/** One category moved up (-1) or down (+1) a place; unchanged at either end. */
+export function moveCategory(list, id, delta) {
+  const i = list.findIndex((c) => c.id === id);
+  const j = i + delta;
+  if (i < 0 || j < 0 || j >= list.length) return list;
+  const out = [...list];
+  [out[i], out[j]] = [out[j], out[i]];
+  return out;
+}
+
 /** A new note that sits in a Granola folder named like one of your categories starts in that category. */
 export function categoryFromFolders(folders, categories) {
   for (const f of folders || []) {
@@ -201,6 +219,42 @@ export function groupNotesByMonth(notes, timeZone) {
     g.notes.push(n);
   }
   return groups;
+}
+
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTH_SHORT = MONTH_NAMES.map((m) => m.slice(0, 3));
+const ymdDays = (ymd) => Date.UTC(Number(ymd.slice(0, 4)), Number(ymd.slice(5, 7)) - 1, Number(ymd.slice(8, 10))) / 86_400_000;
+
+/**
+ * Notes (newest first) grouped by the day they took place, in `timeZone`: "Today", "Yesterday",
+ * then "Wed, Nov 25" (with the year when it isn't this year's). `today` is YYYY-MM-DD.
+ */
+export function groupNotesByDay(notes, timeZone, today) {
+  const groups = [];
+  for (const n of notes) {
+    const p = n.meetingAt ? localParts(n.meetingAt, timeZone) : null;
+    const key = p ? p.ymd : 'undated';
+    let g = groups.find((x) => x.key === key);
+    if (!g) {
+      let label = 'No date';
+      if (p) {
+        const diff = ymdDays(today) - ymdDays(p.ymd);
+        const weekday = DAY_NAMES[new Date(ymdDays(p.ymd) * 86_400_000).getUTCDay()];
+        label = diff === 0 ? 'Today' : diff === 1 ? 'Yesterday'
+          : `${weekday}, ${MONTH_SHORT[p.month - 1]} ${p.day}${String(p.year) === today.slice(0, 4) ? '' : `, ${p.year}`}`;
+      }
+      groups.push(g = { key, label, notes: [] });
+    }
+    g.notes.push(n);
+  }
+  return groups;
+}
+
+/** Who was there, short: "Marcus, Priya +2". Names first, else emails. */
+export function attendeesLine(attendees, max = 2) {
+  const names = (attendees || []).map((a) => a?.name || a?.email).filter(Boolean);
+  if (!names.length) return '';
+  return names.length > max ? `${names.slice(0, max).join(', ')} +${names.length - max}` : names.join(', ');
 }
 
 // ---------------------------------------------------------------- your edits

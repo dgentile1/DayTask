@@ -11,7 +11,7 @@ import {
   addSubtask, setSubtaskDone, setSubtaskArchived, archiveDoneSubtasks, renameSubtask, removeSubtask, reorderSubtasks, subtaskProgress, updateSubtask, nextDueSubtask, taskAsSubtasks, mergeNotes, sortSubtasks, subtaskGroup, cleanStatus, statusSuggestions, statusMenuGroups, COMMON_STATUSES, MAX_STATUS_LENGTH,
 } from './core/subtasks.js';
 import { runGranolaImport } from './integrations/granola/importer.js';
-import { parseMcpMeetings, planGranolaSave, latestGranolaUpdate, shownSummary, editToStore, filterNotes, categoryCounts, groupNotesByMonth, MAX_CATEGORIES as MAX_NOTE_CATEGORIES, MAX_CATEGORY_LENGTH as MAX_NOTE_CATEGORY_LENGTH } from './integrations/granola/notes.js';
+import { parseMcpMeetings, planGranolaSave, latestGranolaUpdate, shownSummary, editToStore, filterNotes, categoryCounts, groupNotesByDay, attendeesLine, reorderCategories, moveCategory, MAX_CATEGORIES as MAX_NOTE_CATEGORIES, MAX_CATEGORY_LENGTH as MAX_NOTE_CATEGORY_LENGTH } from './integrations/granola/notes.js';
 import { renderMarkdown } from './core/markdown.js';
 import { GranolaMcp, registerClient, startDeviceSignIn, waitForApproval, refreshSignIn, revokeSignIn, runGranolaSync, granolaLoginStore, withGranolaLock } from './integrations/granola/mcp.js';
 import { runSkylightImport } from './integrations/skylight/importer.js';
@@ -1078,6 +1078,26 @@ function renderView() {
   else { view.innerHTML = settingsHtml(); showSettingsDialog(); }
   initSortables(view);
   initSubtaskSortables(view);
+  initCategorySortable(view);
+}
+
+/** Notes > Edit: drag categories into your order. */
+function initCategorySortable(root) {
+  const ul = root.querySelector('ul.notecat-sort');
+  if (!ul) return;
+  window.Sortable.create(ul, {
+    handle: '.notecat-drag',
+    animation: 150,
+    forceFallback: true,
+    onStart: () => { dragging = true; },
+    onEnd: (e) => {
+      dragging = false;
+      if (e.oldIndex === e.newIndex) { if (renderPending) render(); return; }
+      const ids = [...ul.querySelectorAll('li[data-notecat-id]')].map((li) => li.dataset.notecatId);
+      saveCategories(reorderCategories(state.settings.noteCategories, ids));
+      render({ force: true });
+    },
+  });
 }
 
 function todayHtml() {
@@ -2168,8 +2188,9 @@ function wireView() {
       case 'note-show-original': state.noteShowOriginal = !state.noteShowOriginal; render({ force: true }); break;
       case 'notes-filter': state.notesFilter = btn.dataset.val; render({ force: true }); break;
       case 'notecats-edit': state.catEditing = !state.catEditing; render({ force: true }); break;
-      case 'notecat-add': addCategory(btn.closest('.notecat-editor').querySelector('[data-notecat-new]')); break;
+      case 'notecat-add': addCategory(btn.closest('.notes-pane').querySelector('[data-notecat-new]')); break;
       case 'notecat-delete': deleteCategory(btn.dataset.notecat); break;
+      case 'notecat-move': saveCategories(moveCategory(state.settings.noteCategories, btn.dataset.notecat, Number(btn.dataset.dir))); render({ force: true }); break;
       case 'note-remove': removeNote(btn.dataset.note); break;
       case 'note-tasks': noteToTasks(btn.dataset.note); break;
       case 'granola-sync': requestGranolaSync({ manual: true }); break;
@@ -2193,7 +2214,11 @@ function wireView() {
 
   view.addEventListener('change', (e) => {
     const el = e.target;
-    if (el.matches('select[data-note-cat]')) { setNoteCategory(el.dataset.noteCat, el.value || null); return; }
+    if (el.matches('select[data-note-cat]')) {
+      setNoteCategory(el.dataset.noteCat, el.value || null);
+      if (!state.noteOpen) render({ force: true }); // the list: counts, the pill, and the note may leave this category
+      return;
+    }
     if (el.matches('input[data-notecat-name]')) { renameCategory(el.dataset.notecatName, el); return; }
     const id = el.closest('.task')?.dataset.id;
     if (el.dataset.act === 'done') { guarded(() => setDone(id, el.checked)); return; }
@@ -2661,6 +2686,38 @@ function granolaStatusHtml() {
   </div>`;
 }
 
+// Small line icons for the Notes tab (stroke follows the text color).
+const NOTE_ICONS = {
+  all: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 12h16M4 19h16"/></svg>',
+  folder: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  none: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" stroke-dasharray="3 3"/></svg>',
+  doc: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg>',
+  drag: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" stroke-width="3"/></svg>',
+};
+
+/** A meeting's clock time in your time zone, in your 12/24-hour style. */
+function noteClock(iso) {
+  if (!iso) return '';
+  try {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz(), hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      .formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
+    return formatClock(`${p.hour}:${p.minute}`);
+  } catch { return ''; }
+}
+
+/** The category pill on a note in the list: shows the category (or "Add to…"), and is a picker. */
+function noteCatPickHtml(n) {
+  const cats = state.settings.noteCategories;
+  const name = categoryName(n.categoryId);
+  return `<label class="cat-pill${name ? '' : ' empty'}">
+    ${name ? NOTE_ICONS.folder : ''}<span>${name ? esc(name) : 'Add to…'}</span>
+    <select data-note-cat="${esc(n.id)}" aria-label="Category for ${esc(n.title || 'Untitled meeting')}">
+      <option value="">No category</option>
+      ${cats.map((c) => `<option value="${esc(c.id)}" ${n.categoryId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+    </select>
+  </label>`;
+}
+
 function notesListHtml() {
   const cats = state.settings.noteCategories;
   const list = filterNotes(state.notes, { category: state.notesFilter, query: state.notesQuery, categories: cats, textMatches: state.notesTextMatches });
@@ -2668,60 +2725,74 @@ function notesListHtml() {
     const any = state.notes.some((n) => !n.deletedAt);
     return `<p class="empty">${!any ? 'No meeting notes yet.' : state.notesQuery.trim() ? 'No notes match that search.' : 'No notes in this category.'}</p>`;
   }
-  return groupNotesByMonth(list, tz()).map((g) => `
-    <section class="note-month">
-      <h3>${esc(g.label)} <span class="count">${g.notes.length}</span></h3>
+  return groupNotesByDay(list, tz(), state.sched.today).map((g) => `
+    <section class="note-day">
+      <h3>${esc(g.label)}</h3>
       <ul class="note-list">${g.notes.map((n) => {
-        const cat = categoryName(n.categoryId);
-        const meta = [noteWhen(n.meetingAt), peopleLabel(n)].filter(Boolean).join(' · ');
-        return `<li><button type="button" class="note-row" data-act="note-open" data-note="${esc(n.id)}">
-          <span class="note-title">${esc(n.title || 'Untitled meeting')}</span>
-          <span class="note-meta">${esc(meta)}${cat && state.notesFilter === 'all' ? ` <span class="note-cat">${esc(cat)}</span>` : ''}</span>
-        </button></li>`;
+        const who = attendeesLine(n.attendees);
+        return `<li class="note-item">
+          <button type="button" class="note-row" data-act="note-open" data-note="${esc(n.id)}">
+            <span class="note-ico">${NOTE_ICONS.doc}</span>
+            <span class="note-text"><span class="note-title">${esc(n.title || 'Untitled meeting')}</span>${who ? `<span class="note-meta">${esc(who)}</span>` : ''}</span>
+          </button>
+          <span class="note-side">${noteCatPickHtml(n)}<span class="note-time">${esc(noteClock(n.meetingAt))}</span></span>
+        </li>`;
       }).join('')}</ul>
     </section>`).join('');
 }
 
-function categoryEditorHtml() {
+/** The left pane: your categories to filter by, or (Edit) to rename, reorder, add and delete. */
+function notesPaneHtml() {
   const cats = state.settings.noteCategories;
-  return `<div class="notecat-editor result">
-    <h3>Categories</h3>
-    ${cats.length ? `<ul>${cats.map((c) => `<li>
-      <input type="text" data-notecat-name="${esc(c.id)}" value="${esc(c.name)}" maxlength="${MAX_NOTE_CATEGORY_LENGTH}" aria-label="Category name">
-      <button type="button" class="plain" data-act="notecat-delete" data-notecat="${esc(c.id)}" title="Delete this category (its notes become Uncategorized)">Delete</button>
-    </li>`).join('')}</ul>` : '<p class="why">No categories yet.</p>'}
-    <div class="notecat-new">
-      <input type="text" data-notecat-new placeholder="New category" maxlength="${MAX_NOTE_CATEGORY_LENGTH}" aria-label="New category name">
-      <button type="button" class="primary" data-act="notecat-add">Add</button>
-    </div>
-    <p class="why">Rename a category by editing its name. A new note in a Granola folder with the same name as a category goes into that category on its own.</p>
-    <div><button type="button" class="link" data-act="notecats-edit">Done</button></div>
-  </div>`;
+  const head = `<div class="notes-pane-head">
+      <h2>Categories</h2>
+      <button type="button" class="link" data-act="notecats-edit" aria-expanded="${state.catEditing}">${state.catEditing ? 'Done' : cats.length ? 'Edit' : 'Add'}</button>
+    </div>`;
+  if (state.catEditing) {
+    return `<nav class="notes-pane editing" aria-label="Edit note categories">${head}
+      ${cats.length ? `<ul class="notecat-sort">${cats.map((c, i) => `<li data-notecat-id="${esc(c.id)}">
+        <span class="notecat-drag" title="Drag to reorder">${NOTE_ICONS.drag}</span>
+        <input type="text" data-notecat-name="${esc(c.id)}" value="${esc(c.name)}" maxlength="${MAX_NOTE_CATEGORY_LENGTH}" aria-label="Category name">
+        <button type="button" class="icon-btn" data-act="notecat-move" data-notecat="${esc(c.id)}" data-dir="-1" aria-label="Move ${esc(c.name)} up" title="Move up" ${i === 0 ? 'disabled' : ''}>↑</button>
+        <button type="button" class="icon-btn" data-act="notecat-move" data-notecat="${esc(c.id)}" data-dir="1" aria-label="Move ${esc(c.name)} down" title="Move down" ${i === cats.length - 1 ? 'disabled' : ''}>↓</button>
+        <button type="button" class="icon-btn danger-text" data-act="notecat-delete" data-notecat="${esc(c.id)}" aria-label="Delete ${esc(c.name)}" title="Delete (its notes become Uncategorized)">×</button>
+      </li>`).join('')}</ul>` : '<p class="why">No categories yet.</p>'}
+      <div class="notecat-new">
+        <input type="text" data-notecat-new placeholder="New category" maxlength="${MAX_NOTE_CATEGORY_LENGTH}" aria-label="New category name">
+        <button type="button" class="primary" data-act="notecat-add">Add</button>
+      </div>
+      <p class="why">Drag the dots or use the arrows to reorder. Edit a name to rename it. A new note in a Granola folder with the same name as a category goes into it on its own.</p>
+    </nav>`;
+  }
+  const counts = categoryCounts(state.notes, cats);
+  const item = (val, icon, label, n) => `<li><button type="button" class="notes-cat" data-act="notes-filter" data-val="${esc(val)}" aria-pressed="${state.notesFilter === val}">
+      <span class="cat-ico">${icon}</span><span class="cat-name">${esc(label)}</span><span class="count">${n}</span></button></li>`;
+  return `<nav class="notes-pane" aria-label="Note categories">${head}
+    <ul class="notes-cats">
+      ${item('all', NOTE_ICONS.all, 'All notes', counts.all)}
+      ${cats.map((c) => item(c.id, NOTE_ICONS.folder, c.name, counts[c.id] || 0)).join('')}
+      ${item('none', NOTE_ICONS.none, 'Uncategorized', counts.none)}
+    </ul>
+  </nav>`;
 }
 
 function notesHtml() {
   const cats = state.settings.noteCategories;
   if (state.notesFilter !== 'all' && state.notesFilter !== 'none' && !cats.some((c) => c.id === state.notesFilter)) state.notesFilter = 'all';
-  const counts = categoryCounts(state.notes, cats);
-  const chip = (val, label, n) =>
-    `<button type="button" class="chip" data-act="notes-filter" data-val="${esc(val)}" aria-pressed="${state.notesFilter === val}">${esc(label)} <span class="count">${n}</span></button>`;
   const body = !state.notesLoaded
     ? `<p class="empty">${esc(state.notesError || 'Loading notes…')}</p>`
     : notesListHtml();
   return `
-  <div class="panel notes">
-    <h2>Meeting notes</h2>
-    ${granolaStatusHtml()}
-    <input type="search" data-notes-query value="${esc(state.notesQuery)}" placeholder="Search titles, people and note text" aria-label="Search meeting notes">
-    <div class="chips" role="group" aria-label="Category">
-      ${chip('all', 'All', counts.all)}
-      ${cats.map((c) => chip(c.id, c.name, counts[c.id] || 0)).join('')}
-      ${chip('none', 'Uncategorized', counts.none)}
-      <button type="button" class="link" data-act="notecats-edit" aria-expanded="${state.catEditing}">${cats.length ? 'Edit categories' : 'Add categories'}</button>
-    </div>
-    ${state.catEditing ? categoryEditorHtml() : ''}
-  </div>
-  <div id="notes-list">${body}</div>`;
+  <div class="notes-shell"><div class="notes-grid${state.catEditing ? ' editing' : ''}">
+    ${notesPaneHtml()}
+    <section class="notes-main" aria-label="Meeting notes">
+      <div class="notes-top">
+        <input type="search" data-notes-query value="${esc(state.notesQuery)}" placeholder="Search titles, people and note text" aria-label="Search meeting notes">
+        ${granolaStatusHtml()}
+      </div>
+      <div id="notes-list">${body}</div>
+    </section>
+  </div></div>`;
 }
 
 function noteDetailHtml() {

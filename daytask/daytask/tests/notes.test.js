@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseMcpMeetings, granolaNoteToRow, latestGranolaUpdate, normalizeNoteCategories, categoryFromFolders, planGranolaSave,
-  filterNotes, categoryCounts, groupNotesByMonth, localParts,
+  filterNotes, categoryCounts, groupNotesByMonth, localParts, groupNotesByDay, attendeesLine, reorderCategories, moveCategory,
 } from '../web/js/integrations/granola/notes.js';
 import { renderMarkdown, renderInline } from '../web/js/core/markdown.js';
 
@@ -232,4 +232,41 @@ test('your edits are shown instead of Granola text, and saving Granola text agai
   assert.equal(shownSummary(undefined), '');
   assert.equal(editToStore('- Derrick: Send quote\r\n\n', '- Send quote'), '- Derrick: Send quote');
   assert.equal(editToStore('- Send quote  \n', '- Send quote'), null);
+});
+
+test('categories reorder by drag (ids) or one place at a time', () => {
+  const cats = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'c', name: 'C' }];
+  assert.deepEqual(reorderCategories(cats, ['c', 'a', 'b']).map((c) => c.id), ['c', 'a', 'b']);
+  assert.deepEqual(reorderCategories(cats, ['b', 'zzz']).map((c) => c.id), ['b', 'a', 'c'], 'unknown ids ignored, missing ones kept');
+  assert.deepEqual(moveCategory(cats, 'b', -1).map((c) => c.id), ['b', 'a', 'c']);
+  assert.deepEqual(moveCategory(cats, 'b', 1).map((c) => c.id), ['a', 'c', 'b']);
+  assert.equal(moveCategory(cats, 'a', -1), cats, 'already first');
+  assert.equal(moveCategory(cats, 'c', 1), cats, 'already last');
+  assert.equal(moveCategory(cats, 'nope', 1), cats);
+  assert.deepEqual(cats.map((c) => c.id), ['a', 'b', 'c'], 'the original list is untouched');
+  assert.deepEqual(normalizeNoteCategories(moveCategory(cats, 'c', -1)).map((c) => c.id), ['a', 'c', 'b'], 'the order survives saving');
+});
+
+test('notes group by the day they took place: Today, Yesterday, then the date', () => {
+  const tz = 'America/New_York';
+  const notes = [
+    { id: 1, meetingAt: '2026-12-01T15:00:00Z' },
+    { id: 2, meetingAt: '2026-12-01T13:00:00Z' },
+    { id: 3, meetingAt: '2026-12-01T02:00:00Z' }, // Nov 30, 9 PM in New York
+    { id: 4, meetingAt: '2026-11-25T18:00:00Z' },
+    { id: 5, meetingAt: '2025-11-19T14:00:00Z' },
+    { id: 6, meetingAt: null },
+  ];
+  const groups = groupNotesByDay(notes, tz, '2026-12-01');
+  assert.deepEqual(groups.map((g) => g.label), ['Today', 'Yesterday', 'Wed, Nov 25', 'Wed, Nov 19, 2025', 'No date']);
+  assert.deepEqual(groups[0].notes.map((n) => n.id), [1, 2]);
+  assert.deepEqual(groups[1].notes.map((n) => n.id), [3]);
+});
+
+test('attendees line: a couple of names, then how many more', () => {
+  assert.equal(attendeesLine([]), '');
+  assert.equal(attendeesLine([{ name: 'Marcus' }]), 'Marcus');
+  assert.equal(attendeesLine([{ name: 'Marcus' }, { email: 'p@example.com' }]), 'Marcus, p@example.com');
+  assert.equal(attendeesLine([{ name: 'A' }, { name: 'B' }, { name: 'C' }, { name: 'D' }]), 'A, B +2');
+  assert.equal(attendeesLine([{}, null, { name: 'Z' }]), 'Z');
 });
