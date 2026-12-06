@@ -3,7 +3,8 @@
 // be checked against the real service while building (see README "Skylight").
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchSkylightItems, pickChores, pickListItems, parseLoginForm, pageMessage } from '../supabase/functions/skylight/skylight.js';
+import { fetchSkylightItems, pickChores, pickListItems, parseLoginForm, pageMessage, parseChoreRef, pickDoneRefs, pushSkylightChanges } from '../supabase/functions/skylight/skylight.js';
+import { skylightChoreRef, queueChange, afterSend, tasksDoneInSkylight, createSkylightPusher } from '../web/js/integrations/skylight/push.js';
 import { runSkylightImport, skylightNote } from '../web/js/integrations/skylight/importer.js';
 import { normalizeSettings } from '../web/js/core/schedule.js';
 
@@ -19,13 +20,13 @@ const html = (body, status = 200, cookies = []) => ({ ok: status < 300, status, 
 const redirect = (location, cookies = []) => ({ ok: false, status: 302, headers: hdrs({ location }, cookies), text: async () => '' });
 
 /** Fake Skylight: OAuth sign-in (authorize -> login page -> form post -> redirect with code -> token) and the data API. */
-function fakeSkylight({ password = 'pw', chores = [], lists = {}, cats = null, rejectHttpsRedirect = false, signInPage = null } = {}) {
+function fakeSkylight({ password = 'pw', chores = [], lists = {}, cats = null, rejectHttpsRedirect = false, signInPage = null, completion = () => 200 } = {}) {
   const calls = [];
   let pending = null; // the authorize request waiting for a sign-in
   const fetchImpl = async (url, init = {}) => {
     const u = new URL(url);
     const h = init.headers || {};
-    calls.push({ path: u.pathname, search: u.search, auth: h.Authorization, version: h['Skylight-Api-Version'], cookie: h.Cookie, method: init.method || 'GET' });
+    calls.push({ path: u.pathname, search: u.search, auth: h.Authorization, version: h['Skylight-Api-Version'], cookie: h.Cookie, method: init.method || 'GET', body: init.body, type: h['Content-Type'] });
     if (u.pathname === '/oauth/authorize') {
       const redirectUri = u.searchParams.get('redirect_uri');
       if (rejectHttpsRedirect && redirectUri.startsWith('https:')) return html('invalid redirect_uri', 400);
@@ -66,6 +67,8 @@ function fakeSkylight({ password = 'pw', chores = [], lists = {}, cats = null, r
       return json({ data: cats || [{ id: '1', attributes: { label: 'Derrick' } }, { id: '2', attributes: { label: 'Sam' } }] });
     }
     if (u.pathname === '/api/frames/7/chores') return json({ data: chores });
+    const done = u.pathname.match(/^\/api\/frames\/7\/chores\/([^/]+)\/completions$/);
+    if (done && init.method === 'PUT') { const st = completion(decodeURIComponent(done[1]), JSON.parse(init.body)); return json(st < 300 ? { data: { id: done[1] } } : { errors: ['nope'] }, st); }
     if (u.pathname === '/api/frames/7/lists') return json({ data: Object.keys(lists).map((name, i) => ({ id: `L${i}`, attributes: { label: name } })) });
     const m = u.pathname.match(/^\/api\/frames\/7\/lists\/L(\d+)$/);
     if (m) return json({ data: { id: `L${m[1]}` }, included: Object.values(lists)[Number(m[1])] });
@@ -248,4 +251,192 @@ test('Home view: Skylight tasks in their own block, in your order, overdue ones 
   assert.deepEqual(v.skylightHome.map((x) => x.id), ['sky-today', 'sky-late']); // your order; overdue not pinned first
   assert.deepEqual(v.home.map((x) => x.id), ['old-home', 'chores']);
   assert.deepEqual(v.work.map((x) => x.id), ['sky-work']);
+});
+
+// ---------------------------------------------------------------- check-offs back to Skylight
+
+const LOGIN = { email: 'me@x.com', password: 'pw', today: TODAY };
+const puts = (calls) => calls.filter((c) => c.method === 'PUT').map((c) => [c.path, JSON.parse(c.body)]);
+
+test('parseChoreRef: chore id and occurrence date; composite ids split; list items refused', () => {
+  assert.deepEqual(parseChoreRef('skylight:chore:42:2026-12-06'), { id: '42', date: '2026-12-06' });
+  assert.deepEqual(parseChoreRef('skylight:chore:42:none'), { id: '42', date: null });
+  assert.deepEqual(parseChoreRef('skylight:chore:42-2026-12-07:2026-12-07'), { id: '42', date: '2026-12-07' });
+  assert.equal(parseChoreRef('skylight:list:9'), null);
+  assert.equal(parseChoreRef(''), null);
+});
+
+test('pickDoneRefs: only the asked-about chores that Skylight shows as checked off', () => {
+  const chores = [
+    chore('a', 'Trash', '2026-11-28', '1', { status: 'complete' }),
+    chore('b', 'Dog', '2026-11-28', '1', { recurring: true, status: 'complete' }),
+    chore('b', 'Dog', '2026-11-29', '1', { recurring: true }),                    // next occurrence: open
+    chore('c', 'Vacuum', '2026-11-28', '2', { status: 'complete' }),              // not asked about
+  ];
+  assert.deepEqual(pickDoneRefs(chores, ['skylight:chore:a:2026-11-28', 'skylight:chore:b:2026-11-28', 'skylight:chore:b:2026-11-29']).sort(),
+    ['skylight:chore:a:2026-11-28', 'skylight:chore:b:2026-11-28']);
+});
+
+test('fetchSkylightItems: says which open DayTask chores were checked off in Skylight', async () => {
+  const { fetchImpl } = fakeSkylight({ chores: [chore('a', 'Trash', '2026-11-28', '1', { status: 'complete' }), chore('d', 'Mow', '2026-11-29', '1')] });
+  const got = await fetchSkylightItems({ ...LOGIN, people: ['Derrick'], lists: [], check: ['skylight:chore:a:2026-11-28', 'skylight:chore:d:2026-11-29', 'skylight:list:1'] }, fetchImpl);
+  assert.deepEqual(got.done, ['skylight:chore:a:2026-11-28']);
+  assert.deepEqual(got.items.map((i) => i.title), ['Mow']);
+  // Still checked with no profile names set (lists only), since the tasks are already in DayTask.
+  const { fetchImpl: f2 } = fakeSkylight({ chores: [chore('a', 'Trash', '2026-11-28', '1', { status: 'complete' })] });
+  const got2 = await fetchSkylightItems({ ...LOGIN, people: [], lists: [], check: ['skylight:chore:a:2026-11-28'] }, f2);
+  assert.deepEqual(got2.done, ['skylight:chore:a:2026-11-28']);
+});
+
+test('pushSkylightChanges: check off and back on, for just that occurrence, in one sign-in', async () => {
+  const { fetchImpl, calls } = fakeSkylight();
+  const { results } = await pushSkylightChanges(LOGIN, [
+    { ref: 'skylight:chore:42:2026-11-28', done: true },
+    { ref: 'skylight:chore:43-2026-11-30:2026-11-30', done: false },
+    { ref: 'skylight:chore:44:none', done: true },
+  ], fetchImpl);
+  assert.deepEqual(results, [{ ref: 'skylight:chore:42:2026-11-28', ok: true }, { ref: 'skylight:chore:43-2026-11-30:2026-11-30', ok: true }, { ref: 'skylight:chore:44:none', ok: true }]);
+  assert.deepEqual(puts(calls), [
+    ['/api/frames/7/chores/42/completions', { status: 'complete', instance_date: '2026-11-28' }],
+    ['/api/frames/7/chores/43/completions', { status: 'pending', instance_date: '2026-11-30' }],
+    ['/api/frames/7/chores/44/completions', { status: 'complete' }],
+  ]);
+  assert.equal(calls.filter((c) => c.path === '/oauth/token').length, 1, 'signs in once for all of them');
+  assert.ok(calls.filter((c) => c.method === 'PUT').every((c) => c.auth === 'Bearer AT' && c.version && c.type === 'application/json'));
+});
+
+test('pushSkylightChanges: a one-time chore that refuses a date is sent without; a repeating one never is', async () => {
+  const refuseDates = (id, body) => (body.instance_date ? 422 : 200);
+  const { fetchImpl, calls } = fakeSkylight({
+    completion: refuseDates,
+    chores: [chore('42', 'Trash', '2026-11-28', '1'), chore('50', 'Dog', '2026-11-28', '1', { recurring: true })],
+  });
+  const { results } = await pushSkylightChanges(LOGIN, [
+    { ref: 'skylight:chore:42:2026-11-28', done: true },
+    { ref: 'skylight:chore:50:2026-11-28', done: true },
+  ], fetchImpl);
+  assert.equal(results[0].ok, true);
+  assert.equal(results[1].ok, false);
+  assert.equal(results[1].retry, false);
+  assert.match(results[1].error, /HTTP 422/);
+  assert.deepEqual(puts(calls).map(([p, b]) => `${p} ${b.instance_date || '-'}`), [
+    '/api/frames/7/chores/42/completions 2026-11-28',
+    '/api/frames/7/chores/42/completions -',
+    '/api/frames/7/chores/50/completions 2026-11-28',
+  ], 'the repeating chore is not sent without its date (that would check off the whole series)');
+});
+
+test('pushSkylightChanges: gone, server trouble and list items each get their own answer', async () => {
+  const { fetchImpl } = fakeSkylight({ completion: (id) => ({ 1: 404, 2: 503, 3: 200 })[id] });
+  const { results } = await pushSkylightChanges(LOGIN, [
+    { ref: 'skylight:chore:1:2026-11-28', done: true },
+    { ref: 'skylight:chore:2:2026-11-28', done: true },
+    { ref: 'skylight:list:9', done: true },
+    { ref: 'skylight:chore:3:2026-11-28', done: true },
+  ], fetchImpl);
+  assert.deepEqual(results.map((r) => [r.ok, r.retry]), [[false, false], [false, true], [false, false], [true, undefined]]);
+  assert.match(results[0].error, /no longer in Skylight/);
+  // A wrong password fails the whole request (the app keeps the changes and tries later).
+  const { fetchImpl: bad } = fakeSkylight({ password: 'other' });
+  await assert.rejects(pushSkylightChanges(LOGIN, [{ ref: 'skylight:chore:1:2026-11-28', done: true }], bad), /rejected the email or password/);
+});
+
+// The app side: which tasks, the device queue, and checks coming back from Skylight.
+const skyTask = (id, ref, extra = {}) => ({ id, title: id, source: 'skylight', sourceRef: ref, completedAt: null, ...extra });
+
+test('skylightChoreRef: only Skylight chores, not list items or other tasks', () => {
+  assert.equal(skylightChoreRef(skyTask('a', 'skylight:chore:1:none')), 'skylight:chore:1:none');
+  assert.equal(skylightChoreRef(skyTask('b', 'skylight:list:1')), null);
+  assert.equal(skylightChoreRef({ id: 'c', source: 'manual' }), null);
+  assert.equal(skylightChoreRef(null), null);
+});
+
+test('queue: latest change per chore wins; results drop sent, keep retries and anything changed meanwhile', () => {
+  let q = queueChange([], 'r1', true, 'a');
+  q = queueChange(q, 'r2', true, 'b');
+  q = queueChange(q, 'r1', false, 'c'); // Undo: replaces the check-off
+  assert.deepEqual(q, [{ id: 'b', ref: 'r2', done: true }, { id: 'c', ref: 'r1', done: false }]);
+  const sent = [...q];
+  q = queueChange(q, 'r2', false, 'd'); // changed while sending
+  const out = afterSend(q, sent, [{ ref: 'r1', ok: true }, { ref: 'r2', ok: true }]);
+  assert.deepEqual(out.queue, [{ id: 'd', ref: 'r2', done: false }]);
+  const out2 = afterSend(sent, sent, [{ ref: 'r1', ok: false, retry: false, error: 'gone' }, { ref: 'r2', ok: false, retry: true }]);
+  assert.deepEqual(out2.queue.map((c) => c.id), ['b']);
+  assert.deepEqual(out2.failed.map((f) => f.error), ['gone']);
+  assert.equal(out2.retry, true);
+});
+
+test('tasksDoneInSkylight: open chores checked off there, except ones still waiting to be sent', () => {
+  const tasks = [
+    skyTask('a', 'skylight:chore:1:none'),
+    skyTask('b', 'skylight:chore:2:none'),
+    skyTask('c', 'skylight:chore:3:none', { completedAt: '2026-11-28T10:00:00Z' }),
+    skyTask('d', 'skylight:chore:4:none'),
+  ];
+  const got = tasksDoneInSkylight(tasks, ['skylight:chore:1:none', 'skylight:chore:2:none', 'skylight:chore:3:none'], ['skylight:chore:2:none']);
+  assert.deepEqual(got.map((t) => t.id), ['a']);
+});
+
+/** A pusher with a fake clock: timers run only when tick() is called. */
+function testPusher({ send, online = () => true, start = [] } = {}) {
+  let saved = start;
+  const timers = [];
+  const errors = [];
+  let sentOk = 0;
+  let n = 0;
+  const p = createSkylightPusher({
+    load: () => saved, save: (q) => { saved = q; }, send, online,
+    onError: (m) => errors.push(m), onSent: () => sentOk++,
+    setTimer: (fn, ms) => { const t = { fn, ms }; timers.push(t); return t; },
+    clearTimer: (t) => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); },
+    newId: () => `id${n++}`,
+  });
+  const tick = async () => { const t = timers.shift(); if (t) { t.fn(); await p.flush(); } return t?.ms; };
+  return { p, tick, timers, errors, saved: () => saved, sentOk: () => sentOk };
+}
+
+test('pusher: waits a moment, so check then Undo sends one change; kept on the device until it goes', async () => {
+  const sent = [];
+  const t = testPusher({ send: async (changes) => { sent.push(changes); return { results: changes.map((c) => ({ ref: c.ref, ok: true })) }; } });
+  t.p.change('r1', true);
+  t.p.change('r1', false);
+  assert.deepEqual(t.saved().map((c) => [c.ref, c.done]), [['r1', false]], 'saved on the device before sending');
+  assert.equal(t.timers.length, 1);
+  assert.equal(await t.tick(), 3000);
+  assert.deepEqual(sent, [[{ ref: 'r1', done: false }]]);
+  assert.deepEqual(t.saved(), []);
+  assert.equal(t.sentOk(), 1);
+});
+
+test('pusher: offline or failing, changes stay and are retried; refused ones are reported and dropped', async () => {
+  let up = false;
+  let mode = 'fail';
+  const t = testPusher({
+    online: () => up,
+    send: async (changes) => {
+      if (mode === 'fail') { const e = new Error('Couldn\'t reach the Skylight function.'); e.retry = true; throw e; }
+      return { results: changes.map((c) => (c.ref === 'gone' ? { ref: c.ref, ok: false, retry: false, error: 'no longer in Skylight' } : { ref: c.ref, ok: true })) };
+    },
+  });
+  t.p.change('r1', true);
+  t.p.change('gone', true);
+  await t.tick(); // offline: nothing sent, retry later
+  assert.equal(t.p.size(), 2);
+  up = true;
+  assert.equal(await t.tick(), 60000);
+  assert.equal(t.p.size(), 2, 'kept after a failed send');
+  assert.match(t.errors[0], /reach/);
+  mode = 'ok';
+  await t.tick();
+  assert.deepEqual(t.p.pendingRefs(), []);
+  assert.deepEqual(t.errors.slice(1), ['no longer in Skylight']);
+});
+
+test('pusher: changes left from last time are sent when the app starts', async () => {
+  const sent = [];
+  const t = testPusher({ start: [{ id: 'x', ref: 'r9', done: true }], send: async (c) => { sent.push(c); return { results: [{ ref: 'r9', ok: true }] }; } });
+  assert.deepEqual(t.p.pendingRefs(), ['r9']);
+  await t.p.flush();
+  assert.deepEqual(sent, [[{ ref: 'r9', done: true }]]);
+  assert.equal(t.p.size(), 0);
 });

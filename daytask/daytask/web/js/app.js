@@ -15,6 +15,7 @@ import { parseMcpMeetings, planGranolaSave, latestGranolaUpdate, shownSummary, e
 import { renderMarkdown } from './core/markdown.js';
 import { GranolaMcp, registerClient, startDeviceSignIn, waitForApproval, refreshSignIn, revokeSignIn, runGranolaSync, granolaLoginStore, withGranolaLock } from './integrations/granola/mcp.js';
 import { runSkylightImport } from './integrations/skylight/importer.js';
+import { createSkylightPusher, skylightChoreRef, tasksDoneInSkylight } from './integrations/skylight/push.js';
 import { host } from './host.js';
 import { WEB_VERSION } from './version.js';
 import { applyTheme, applyCachedTheme, activeTheme, onThemeChange } from './theme.js';
@@ -67,6 +68,7 @@ const state = {
   skylightBusy: false,
   skylightResult: null, // { added, skipped, warnings, people, lists } from the last Skylight pull
   skylightError: null,  // last Skylight pull's error, shown in a red box above the due-soon list until closed
+  skylightPushError: null, // last failed check-off in Skylight, shown the same way
 };
 let dragging = false;
 let pointerHeld = false; // finger/mouse down on a drag handle: don't redraw the list under it
@@ -149,6 +151,8 @@ async function guarded(fn) {
 const db = sync;
 let userId = null;
 let loadedOnce = false;
+let skylight = null; // check-offs waiting to go to Skylight (see integrations/skylight/push.js)
+const SKYLIGHT_PUSH_KEY = 'daytask.skylightPush.v1';
 
 async function reload() {
   if (sync.isSending()) { scheduleReload(); return; }
@@ -221,12 +225,13 @@ function maybeSendDailyReminder() {
 }
 
 function skylightErrorHtml() {
-  if (!state.skylightError) return '';
-  return `
+  const box = (kind, title, msg) => `
   <div class="sky-error" role="alert">
-    <span><strong>Skylight pull failed.</strong> ${esc(state.skylightError)}</span>
-    <button class="link" data-act="skylight-error-close" aria-label="Close" title="Close">×</button>
+    <span><strong>${title}</strong> ${esc(msg)}</span>
+    <button class="link" data-act="skylight-error-close" data-kind="${kind}" aria-label="Close" title="Close">×</button>
   </div>`;
+  return (state.skylightError ? box('pull', 'Skylight pull failed.', state.skylightError) : '')
+    + (state.skylightPushError ? box('push', 'Skylight check-off failed.', state.skylightPushError) : '');
 }
 
 function dueBannerHtml() {
@@ -325,6 +330,8 @@ async function setDone(id, done) {
     ? { completedAt: new Date().toISOString(), completedOn: state.sched.today }
     : { completedAt: null, completedOn: null };
   await patchTask(id, patch);
+  const skyRef = skylightChoreRef(dt);
+  if (skyRef) skylight?.change(skyRef, done); // check it off (or back on) in Skylight too
   if (done) toast(`Done: ${find(id)?.title ?? ''}`, { label: 'Undo', run: () => guarded(() => setDone(id, false)) });
 }
 
@@ -2208,13 +2215,15 @@ function wireView() {
       case 'granola-manage-close': state.granola.manage = false; render(); break;
       case 'force-import': doImport([btn.dataset.fp]); break;
       case 'skylight-pull': doSkylightPull(); break;
-      case 'skylight-error-close': state.skylightError = null; render(); break;
+      case 'skylight-error-close':
+        if (btn.dataset.kind === 'push') state.skylightPushError = null; else state.skylightError = null;
+        render(); break;
       case 'settings-open': settingsGroup = btn.dataset.group; showSettingsDialog(); break;
       case 'settings-cancel': cancelSettingsDialog(); break;
       case 'signout': {
         const n = sync.status().pending;
         if (n && !confirm(`${n} change${n === 1 ? ' hasn\'t' : 's haven\'t'} reached Supabase yet and will be lost if you sign out now. Sign out anyway?`)) break;
-        guarded(async () => { unsubscribe?.(); sync.clearDevice(); granolaLogin()?.remove(); await store.signOut().catch(() => {}); location.reload(); });
+        guarded(async () => { unsubscribe?.(); sync.clearDevice(); localStorage.removeItem(SKYLIGHT_PUSH_KEY); granolaLogin()?.remove(); await store.signOut().catch(() => {}); location.reload(); });
         break;
       }
     }
@@ -3249,6 +3258,9 @@ async function doSkylightPull({ auto = false } = {}) {
       people: state.settings.granolaAliases,
       lists: state.settings.skylightLists,
       today: state.sched.today,
+      // Open chores, so the reply says which were checked off in Skylight. Ones still waiting to
+      // be sent there are left out: DayTask's newer state wins.
+      check: openSkylightChoreRefs(),
     });
   } catch (err) {
     state.skylightError = err.message;
@@ -3267,19 +3279,60 @@ async function doSkylightPull({ auto = false } = {}) {
       addTask,
       logImport: sync.logImport,
     });
+    const closed = await closeDoneInSkylight(res.done);
     state.skylightError = null;
     state.skylightResult = { ...result, warnings: res.warnings || [] };
-    if (!auto || result.added.length) toast(`Skylight: added ${result.added.length} task${result.added.length === 1 ? '' : 's'} to Home`);
+    const said = [];
+    if (!auto || result.added.length) said.push(`added ${result.added.length} task${result.added.length === 1 ? '' : 's'} to Home`);
+    if (closed) said.push(`checked off ${closed} done in Skylight`);
+    if (said.length) toast(`Skylight: ${said.join(', ')}`);
   });
   state.skylightBusy = false;
   render();
+}
+
+// ---------------------------------------------------------------- Skylight check-offs
+/** Check-offs and un-checks of Skylight chores go to Skylight from a small queue of their own. */
+function startSkylightPusher() {
+  if (skylight) return;
+  skylight = createSkylightPusher({
+    load: () => { try { return JSON.parse(localStorage.getItem(SKYLIGHT_PUSH_KEY)) || []; } catch { return []; } },
+    save: (q) => { try { localStorage.setItem(SKYLIGHT_PUSH_KEY, JSON.stringify(q)); } catch { /* storage full */ } },
+    send: (changes) => store.pushSkylight(changes, state.sched?.today),
+    online: () => navigator.onLine,
+    onError: (message, change) => {
+      const t = change && state.tasks.find((x) => x.sourceRef === change.ref);
+      state.skylightPushError = t ? `“${t.title}”: ${message}` : message;
+      render();
+    },
+    onSent: () => { if (state.skylightPushError) { state.skylightPushError = null; render(); } },
+  });
+  window.addEventListener('online', () => skylight.flush());
+  skylight.flush(); // anything left from last time
+}
+
+function openSkylightChoreRefs() {
+  const pending = new Set(skylight?.pendingRefs() || []);
+  return state.tasks.filter((t) => !t.completedAt && skylightChoreRef(t) && !pending.has(t.sourceRef)).map((t) => t.sourceRef);
+}
+
+/** Checks off open tasks whose chores were checked off in Skylight. Returns how many. */
+async function closeDoneInSkylight(doneRefs) {
+  const list = tasksDoneInSkylight(state.tasks, doneRefs, skylight?.pendingRefs() || []);
+  for (const t of list) {
+    await stopTimerIfFor(t.id);
+    // Not through setDone: that would send the check-off straight back to Skylight.
+    await patchTask(t.id, { completedAt: new Date().toISOString(), completedOn: state.sched.today });
+  }
+  return list.length;
 }
 
 // ---------------------------------------------------------------- startup
 async function startApp(uid) {
   userId = uid;
   // A different account than the one cached on this device: start clean.
-  if (sync.cachedUserId() && sync.cachedUserId() !== uid) sync.clearDevice();
+  if (sync.cachedUserId() && sync.cachedUserId() !== uid) { sync.clearDevice(); localStorage.removeItem(SKYLIGHT_PUSH_KEY); }
+  startSkylightPusher();
   $('#signin').hidden = true;
   $('#app').hidden = false;
   sync.onStatus((st) => {

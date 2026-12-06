@@ -1,4 +1,5 @@
-// Supabase Edge Function: pulls your unfinished Skylight chores (and named lists) for DayTask.
+// Supabase Edge Function: pulls your unfinished Skylight chores (and named lists) for DayTask,
+// and checks chores off (or back on) in Skylight when you check their tasks in DayTask.
 //
 // Why a server function: browsers block web pages from calling Skylight's servers directly,
 // and this keeps your Skylight password out of the app. It's stored as a Supabase secret.
@@ -10,10 +11,13 @@
 //   SKYLIGHT_TOKEN                     optional: a Skylight access token to use instead of signing in
 //   SKYLIGHT_API_VERSION               optional: overrides the Skylight-Api-Version header
 //
-// Request body: { people: string[], lists: string[], today: "YYYY-MM-DD" }
-// Response:     { items, people, lists, warnings }  or  { error }
+// Pull:  { people: string[], lists: string[], today: "YYYY-MM-DD", check?: string[] }
+//        -> { items, done, people, lists, warnings }   (done: the `check` refs checked off in Skylight)
+// Push:  { action: "push", changes: [{ ref, done }], today }
+//        -> { results: [{ ref, ok, error?, retry? }] }
+// Either can answer { error } instead.
 import { createClient } from 'jsr:@supabase/supabase-js@2';
-import { fetchSkylightItems } from './skylight.js';
+import { fetchSkylightItems, pushSkylightChanges } from './skylight.js';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -39,23 +43,32 @@ Deno.serve(async (req) => {
   if (!user) return reply(401, { error: 'Sign in to DayTask first.' });
   if (!allowed.includes((user.email || '').toLowerCase())) return reply(403, { error: 'This DayTask account may not use the Skylight import.' });
 
-  let body: { people?: string[]; lists?: string[]; today?: string };
+  let body: { action?: string; people?: string[]; lists?: string[]; today?: string; check?: string[]; changes?: { ref: string; done: boolean }[] };
   try { body = await req.json(); } catch { return reply(400, { error: 'Request body must be JSON.' }); }
 
+  const login = {
+    email: Deno.env.get('SKYLIGHT_EMAIL') || '',
+    password: Deno.env.get('SKYLIGHT_PASSWORD') || '',
+    frame: Deno.env.get('SKYLIGHT_FRAME') || undefined,
+    token: Deno.env.get('SKYLIGHT_TOKEN') || undefined,
+    apiVersion: Deno.env.get('SKYLIGHT_API_VERSION') || undefined,
+    today: String(body.today || ''),
+  };
   try {
+    if (body.action === 'push') {
+      const changes = (Array.isArray(body.changes) ? body.changes : [])
+        .map((c) => ({ ref: String(c?.ref || ''), done: !!c?.done }));
+      return reply(200, await pushSkylightChanges(login, changes, fetch));
+    }
     const result = await fetchSkylightItems({
-      email: Deno.env.get('SKYLIGHT_EMAIL') || '',
-      password: Deno.env.get('SKYLIGHT_PASSWORD') || '',
-      frame: Deno.env.get('SKYLIGHT_FRAME') || undefined,
-      token: Deno.env.get('SKYLIGHT_TOKEN') || undefined,
-      apiVersion: Deno.env.get('SKYLIGHT_API_VERSION') || undefined,
+      ...login,
       people: Array.isArray(body.people) ? body.people : [],
       lists: Array.isArray(body.lists) ? body.lists : [],
-      today: String(body.today || ''),
+      check: Array.isArray(body.check) ? body.check : [],
     }, fetch);
     return reply(200, result);
   } catch (err) {
     const status = typeof (err as { status?: number }).status === 'number' ? (err as { status: number }).status : 500;
-    return reply(status, { error: (err as Error).message || 'Skylight import failed.' });
+    return reply(status, { error: (err as Error).message || 'Skylight request failed.' });
   }
 });

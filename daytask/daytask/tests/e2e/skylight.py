@@ -166,12 +166,33 @@ window.__skylightFail = (status, body) => async (b) => {
     { name: 'FunctionsHttpError', context: { status, text: async () => JSON.stringify(body) } }) };
 };
 window.__functions = { skylight: window.__skylightOk };
+// Pull + push: pushes answer with window.__pushResult (default: every change goes through);
+// pulls say the refs in window.__skyDone were checked off in Skylight.
+window.__skyDone = [];
+window.__pushResult = null;
+window.__skylightBoth = async (body) => {
+  if (body.action === 'push') {
+    window.__skylightCalls.push(body);
+    return { data: { results: body.changes.map((c) => window.__pushResult ? { ref: c.ref, ...window.__pushResult } : { ref: c.ref, ok: true }) }, error: null };
+  }
+  const r = await window.__skylightOk(body);
+  r.data.done = (body.check || []).filter((ref) => window.__skyDone.includes(ref));
+  return r;
+};
 """
+
+def open_home(pg):
+    """During work hours only the list on top (Work) starts open: unfold Home to see its Skylight block."""
+    t = pg.locator('[data-act="toggle-section"][data-section="home"][aria-expanded="false"]')
+    if t.count(): t.first.click(); pg.wait_for_timeout(150)
 
 def new_page(name, init=''):
     ctx = browser.new_context(viewport={'width': 400, 'height': 1000}, timezone_id='America/Chicago')
     ctx.add_init_script(SKYLIGHT_FAKE + init)
-    return open_page(browser, 400, 1000, '2026-11-02T16:00:00Z', name, ctx=ctx)  # Mon 10:00 CST
+    pg = open_page(browser, 400, 1000, '2026-11-02T16:00:00Z', name, ctx=ctx)  # Mon 10:00 CST
+    pg.wait_for_timeout(800)  # the automatic pull on open
+    open_home(pg)
+    return pg
 
 with sync_playwright() as p:
     browser = p.chromium.launch()
@@ -179,7 +200,7 @@ with sync_playwright() as p:
     pg = new_page('skylight')
     pg.wait_for_timeout(800)
     calls = pg.evaluate('window.__skylightCalls')
-    check(calls == [{'people': ['Derrick'], 'lists': [], 'today': '2026-11-02'}], f'pulled once when the app opened: {calls}')
+    check(calls == [{'people': ['Derrick'], 'lists': [], 'today': '2026-11-02', 'check': []}], f'pulled once when the app opened: {calls}')
     trash, plumber = row('Take out trash'), row('Call plumber')
     check(trash['context'] == 'home' and trash['priority'] == 'high' and trash['source'] == 'skylight' and trash['due_date'] == '2026-11-02',
           'chore added to Home, High priority, with its due date')
@@ -277,6 +298,56 @@ with sync_playwright() as p:
     pg.click('.tabs [data-view="today"]'); pg.wait_for_timeout(150)
     check(pg.locator('.sky-error').count() == 0, 'a working pull clears the red box')
     no_overflow(pg, 'after Skylight import')
+
+    # --- check-offs go back to Skylight (chores only), un-checks too, after a short pause
+    TRASH = 'skylight:chore:a:2026-11-02'
+    pg.evaluate("window.__functions.skylight = window.__skylightBoth; window.__skylightCalls = []")
+    def pushes(): return [c for c in pg.evaluate('window.__skylightCalls') if c.get('action') == 'push']
+    open_home(pg)
+    task_li('Take out trash').locator('[data-act="done"]').click(); pg.wait_for_timeout(1000)
+    check(pushes() == [], 'nothing sent straight away (a moment to Undo)')
+    pg.wait_for_timeout(2800)
+    check(pushes() == [{'action': 'push', 'changes': [{'ref': TRASH, 'done': True}], 'today': '2026-11-02'}], f'check-off sent to Skylight: {pushes()}')
+    check(pg.evaluate("localStorage.getItem('daytask.skylightPush.v1')") == '[]', 'nothing left waiting on the device')
+    open_home(pg)
+    task_li('Take out trash').locator('[data-act="done"]').click(); pg.wait_for_timeout(3800)
+    check(pushes()[-1]['changes'] == [{'ref': TRASH, 'done': False}], 'un-checking sends it back to not done')
+    n = len(pushes())
+    open_home(pg)
+    task_li('Take out trash').locator('[data-act="done"]').click(); pg.wait_for_timeout(300)
+    pg.click('#toast button'); pg.wait_for_timeout(3800)
+    check(len(pushes()) == n + 1 and pushes()[-1]['changes'] == [{'ref': TRASH, 'done': False}], f'check then Undo: one change, not done: {pushes()[n:]}')
+    n = len(pushes())
+    pg.click('#add [data-ctx="home"]')
+    pg.fill('#add input[name=title]', 'Water plants'); pg.press('#add input[name=title]', 'Enter'); pg.wait_for_timeout(300)
+    open_home(pg)
+    task_li('Water plants').locator('[data-act="done"]').click(); pg.wait_for_timeout(3800)
+    check(len(pushes()) == n, 'a task not from Skylight sends nothing')
+    # --- checked off in Skylight: the next pull checks it off here, without sending it back
+    pg.evaluate(f"window.__skyDone = ['{TRASH}']")
+    n = len(pushes())
+    pull()
+    pulls = [c for c in pg.evaluate('window.__skylightCalls') if c.get('action') != 'push']
+    check(TRASH in pulls[-1]['check'], f'the pull asks about open Skylight chores: {pulls[-1]}')
+    check('skylight:list:9' not in pulls[-1]['check'], 'list items are not asked about')
+    check(sky_rows('Take out trash')[0]['completed_at'], 'chore checked off in Skylight is checked off in DayTask')
+    check('checked off 1 done in Skylight' in pg.inner_text('body'), 'a message says so')
+    pg.wait_for_timeout(3500)
+    check(len(pushes()) == n, 'and it is not sent back to Skylight')
+    # --- a check-off Skylight refuses: red box naming the task
+    pg.evaluate("window.__skyDone = []")
+    open_home(pg)
+    task_li('Take out trash').locator('[data-act="done"]').click(); pg.wait_for_timeout(3800)  # back to not done
+    pg.evaluate("window.__pushResult = { ok: false, retry: false, error: 'That chore is no longer in Skylight (HTTP 404).' }")
+    open_home(pg)
+    task_li('Take out trash').locator('[data-act="done"]').click(); pg.wait_for_timeout(3800)
+    box = pg.locator('#view > .sky-error')
+    check(box.count() == 1 and 'Skylight check-off failed.' in box.inner_text() and '“Take out trash”: That chore is no longer in Skylight' in box.inner_text(),
+          f'red box names the task and why: {box.all_inner_texts()}')
+    pg.screenshot(path=os.path.join(HERE, 'skylight-push-error.png'))
+    pg.click('[data-act="skylight-error-close"][data-kind="push"]'); pg.wait_for_timeout(150)
+    check(pg.locator('.sky-error').count() == 0, '× closes it')
+    pg.evaluate("window.__pushResult = null; window.__functions.skylight = window.__skylightOk")
 
     # --- a failing automatic pull on open shows the red box without being asked
     bad = new_page('skylight-bad', "window.__functions.skylight = window.__skylightFail(401, { error: 'Skylight rejected the email or password.' });")

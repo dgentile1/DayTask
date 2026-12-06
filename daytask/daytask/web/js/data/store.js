@@ -123,16 +123,22 @@ export async function granolaAuth(path, payload) {
 }
 
 /**
- * Asks the `skylight` Edge Function for your unfinished Skylight items.
- * @param {{people: string[], lists: string[], today: string}} body
- * @returns {Promise<{items: object[], people: string[], lists: string[], warnings: string[]}>}
+ * Asks the `skylight` Edge Function for your unfinished Skylight items, and which of the
+ * chores in `check` (open DayTask tasks) were checked off in Skylight.
+ * @param {{people: string[], lists: string[], today: string, check?: string[]}} body
+ * @returns {Promise<{items: object[], done?: string[], people: string[], lists: string[], warnings: string[]}>}
  */
-export async function pullSkylight(body) {
+export const pullSkylight = (body) => invokeSkylight(body);
+
+/** Checks chores off (or back on) in Skylight. changes: [{ ref, done }]. Returns { results }. */
+export const pushSkylight = (changes, today) => invokeSkylight({ action: 'push', changes, today });
+
+async function invokeSkylight(body) {
   const { data, error } = await sb.functions.invoke('skylight', { body });
   if (error) {
     // The function's own message (wrong password, profile not found...) is in the response body.
     // Supabase's own errors (function not found, JWT rejected, failed to start) use message/msg instead.
-    let message = error.message || 'Skylight import failed';
+    let message = error.message || 'Skylight request failed';
     const res = error.context;
     if (res && typeof res.text === 'function') {
       try {
@@ -148,7 +154,10 @@ export async function pullSkylight(body) {
     if (error.name === 'FunctionsFetchError' || error.name === 'FunctionsRelayError') {
       message = `Couldn't reach the Skylight function. Is it deployed, and are you online? (${message})`;
     }
-    throw new Error(message);
+    const err = new Error(message);
+    // Worth trying again later: no connection, or a server-side hiccup (not a refusal like a wrong password).
+    err.retry = error.name === 'FunctionsFetchError' || error.name === 'FunctionsRelayError' || !(res?.status >= 400 && res?.status < 500);
+    throw err;
   }
   return data;
 }

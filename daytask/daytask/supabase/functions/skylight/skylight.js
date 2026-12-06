@@ -35,6 +35,35 @@ function choreCategoryIds(chore) {
   return [...new Set(ids)];
 }
 
+const isRepeating = (a = {}) => !!(a.recurring || a.recurrence_set || a.rrule);
+
+/** The DayTask reference for one chore (one occurrence, for a repeating chore). */
+export const choreRef = (c) => `skylight:chore:${c.id}:${ymd(c.attributes?.start ?? c.attributes?.date ?? c.attributes?.due_date) || 'none'}`;
+
+/**
+ * Splits a chore reference back into what Skylight needs: the chore's id and the occurrence date.
+ * A repeating chore's occurrence may have an id like "123-2026-12-06": the part before the date
+ * is the chore's own id. Null if it isn't a chore reference.
+ */
+export function parseChoreRef(ref) {
+  const m = /^skylight:chore:(.+):(\d{4}-\d{2}-\d{2}|none)$/.exec(String(ref || ''));
+  if (!m) return null;
+  const composite = /^(\d+)-(\d{4}-\d{2}-\d{2})$/.exec(m[1]);
+  if (composite) return { id: composite[1], date: composite[2] };
+  return { id: m[1], date: m[2] === 'none' ? null : m[2] };
+}
+
+/** Of the references asked about, the chores Skylight shows as checked off. Pure, so it's unit-tested. */
+export function pickDoneRefs(chores, refs) {
+  const asked = new Set(refs || []);
+  const done = new Set();
+  for (const c of chores || []) {
+    const ref = choreRef(c);
+    if (asked.has(ref) && isDone(c.attributes)) done.add(ref);
+  }
+  return [...done];
+}
+
 /**
  * Picks the chores to import from Skylight's chore list. Pure, so it's unit-tested.
  * - Only chores assigned to one of `personIds`, and not checked off.
@@ -52,13 +81,13 @@ export function pickChores(chores, personIds, personNames, today) {
     const title = String(a.summary ?? a.title ?? a.label ?? '').trim();
     if (!title) continue;
     const due = ymd(a.start ?? a.date ?? a.due_date);
-    const repeating = !!(a.recurring || a.recurrence_set || a.rrule);
+    const repeating = isRepeating(a);
     if (repeating && due && due < today) continue;
     const key = repeating ? `r:${c.id}` : `c:${c.id}:${due || ''}`;
     const prev = out.get(key);
     if (prev && prev.dueDate && due && prev.dueDate <= due) continue;
     out.set(key, {
-      ref: `skylight:chore:${c.id}:${due || 'none'}`,
+      ref: choreRef(c),
       kind: 'chore',
       title,
       dueDate: due,
@@ -260,33 +289,33 @@ async function oauthLogin(email, password, fetchImpl, apiVersion) {
 }
 
 /**
- * Logs in to Skylight and returns the unfinished items to import.
- * @param {{email: string, password: string, people: string[], lists: string[], today: string, frame?: string,
- *          token?: string, apiVersion?: string}} opts
- *   token: a Skylight access token to use instead of signing in; apiVersion: overrides SKYLIGHT_API_VERSION;
- *   people: profile names on Skylight's chore chart (e.g. ["Derrick"]); lists: Skylight list names to include;
- *   frame: which Skylight calendar, by name or id, if the account has more than one.
- * @param {typeof fetch} fetchImpl
+ * Signs in (or uses SKYLIGHT_TOKEN) and picks the Skylight calendar ("frame").
+ * Returns { get, put, fid } for calls on that calendar.
  */
-export async function fetchSkylightItems(opts, fetchImpl) {
-  const { email, password, today } = opts;
+async function connect(opts, fetchImpl) {
+  const { email, password } = opts;
   if (!opts.token && (!email || !password)) throw new SkylightError('Skylight email and password are not set on the server (see README).', 500);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(today || '')) throw new SkylightError('Missing today\'s date.', 400);
-  const people = (opts.people || []).map((p) => String(p).trim()).filter(Boolean);
-  const lists = (opts.lists || []).map((l) => String(l).trim()).filter(Boolean);
 
   // 1. Log in (OAuth, like Skylight's own app), or use a token you pasted in (SKYLIGHT_TOKEN).
   const apiVersion = opts.apiVersion || SKYLIGHT_API_VERSION;
   const accessToken = opts.token ? String(opts.token).trim() : await oauthLogin(String(email).trim(), password, fetchImpl, apiVersion);
-  const auth = `Bearer ${accessToken}`;
+  const headers = { Authorization: `Bearer ${accessToken}`, Accept: 'application/json', 'Skylight-Api-Version': apiVersion };
+  const expired = (r) => r.status === 401 && opts.token;
+  const EXPIRED = 'Skylight rejected SKYLIGHT_TOKEN. It has probably expired: copy a new one, or remove it to sign in with email and password.';
 
   const get = async (path) => {
-    const r = await fetchImpl(`${SKYLIGHT_BASE}${path}`, {
-      headers: { Authorization: auth, Accept: 'application/json', 'Skylight-Api-Version': apiVersion },
-    });
-    if (r.status === 401 && opts.token) throw new SkylightError('Skylight rejected SKYLIGHT_TOKEN. It has probably expired: copy a new one, or remove it to sign in with email and password.', 401);
+    const r = await fetchImpl(`${SKYLIGHT_BASE}${path}`, { headers });
+    if (expired(r)) throw new SkylightError(EXPIRED, 401);
     if (!r.ok) throw new SkylightError(`Skylight request failed: ${path.replace(/\?.*/, '')} (HTTP ${r.status}${await said(r)}).`);
     return r.json();
+  };
+  /** PUT with a JSON body. Returns the response as is (the caller decides what a refusal means). */
+  const put = async (path, body) => {
+    const r = await fetchImpl(`${SKYLIGHT_BASE}${path}`, {
+      method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    if (expired(r)) throw new SkylightError(EXPIRED, 401);
+    return r;
   };
 
   // 2. Which Skylight calendar ("frame").
@@ -297,7 +326,34 @@ export async function fetchSkylightItems(opts, fetchImpl) {
     frame = frames.find((f) => String(f.id) === String(opts.frame) || norm(f.attributes?.name) === norm(opts.frame));
     if (!frame) throw new SkylightError(`No Skylight calendar called "${opts.frame}". Found: ${frames.map((f) => f.attributes?.name || f.id).join(', ')}.`, 404);
   }
-  const fid = encodeURIComponent(frame.id);
+  return { get, put, fid: encodeURIComponent(frame.id) };
+}
+
+/** Skylight's chores from LOOKBACK_DAYS ago to LOOKAHEAD_DAYS ahead, checked off or not. */
+async function loadChores(get, fid, today) {
+  const q = new URLSearchParams({ after: addDaysYmd(today, -LOOKBACK_DAYS), before: addDaysYmd(today, LOOKAHEAD_DAYS), include_late: 'true' });
+  return (await get(`/api/frames/${fid}/chores?${q}`)).data || [];
+}
+
+/**
+ * Logs in to Skylight and returns the unfinished items to import.
+ * @param {{email: string, password: string, people: string[], lists: string[], today: string, frame?: string,
+ *          token?: string, apiVersion?: string, check?: string[]}} opts
+ *   token: a Skylight access token to use instead of signing in; apiVersion: overrides SKYLIGHT_API_VERSION;
+ *   people: profile names on Skylight's chore chart (e.g. ["Derrick"]); lists: Skylight list names to include;
+ *   frame: which Skylight calendar, by name or id, if the account has more than one;
+ *   check: chore references of open DayTask tasks; the ones checked off in Skylight come back in `done`.
+ * @param {typeof fetch} fetchImpl
+ */
+export async function fetchSkylightItems(opts, fetchImpl) {
+  const { today } = opts;
+  if (!opts.token && (!opts.email || !opts.password)) throw new SkylightError('Skylight email and password are not set on the server (see README).', 500);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(today || '')) throw new SkylightError('Missing today\'s date.', 400);
+  const people = (opts.people || []).map((p) => String(p).trim()).filter(Boolean);
+  const lists = (opts.lists || []).map((l) => String(l).trim()).filter(Boolean);
+  const check = (opts.check || []).map(String).filter((r) => r.startsWith('skylight:chore:'));
+
+  const { get, fid } = await connect(opts, fetchImpl);
 
   // 3. People on the chore chart, matched by name.
   const cats = (await get(`/api/frames/${fid}/categories`)).data || [];
@@ -312,12 +368,13 @@ export async function fetchSkylightItems(opts, fetchImpl) {
     warnings.push(`No Skylight profile named ${people.join(' or ')}. Profiles found: ${available.join(', ') || 'none'}.`);
   }
 
-  // 4. Chores (Skylight's chore chart / Tasks tab).
+  // 4. Chores (Skylight's chore chart / Tasks tab), and which of DayTask's open ones were checked off there.
   let items = [];
-  if (Object.keys(personNames).length) {
-    const q = new URLSearchParams({ after: addDaysYmd(today, -LOOKBACK_DAYS), before: addDaysYmd(today, LOOKAHEAD_DAYS), include_late: 'true' });
-    const chores = (await get(`/api/frames/${fid}/chores?${q}`)).data || [];
-    items = pickChores(chores, Object.keys(personNames), personNames, today);
+  let done = [];
+  if (Object.keys(personNames).length || check.length) {
+    const chores = await loadChores(get, fid, today);
+    if (Object.keys(personNames).length) items = pickChores(chores, Object.keys(personNames), personNames, today);
+    done = pickDoneRefs(chores, check);
   }
 
   // 5. Named lists.
@@ -336,5 +393,49 @@ export async function fetchSkylightItems(opts, fetchImpl) {
     }
   }
 
-  return { items, people: Object.values(personNames), lists: listsFound, warnings };
+  return { items, done, people: Object.values(personNames), lists: listsFound, warnings };
+}
+
+/**
+ * Checks chores off in Skylight, or back on, for tasks checked or unchecked in DayTask.
+ * Uses PUT /api/frames/{frame}/chores/{id}/completions with { status: 'complete' | 'pending', instance_date },
+ * as community clients (skylight-mcp, skycli) do. instance_date names the one occurrence of a repeating
+ * chore, so the rest of the series is left alone.
+ *
+ * Each change gets its own result, so one that fails doesn't hold up the others:
+ *   { ref, ok: true }  or  { ref, ok: false, error, retry }   retry: worth trying again later.
+ * @param {{email, password, frame?, token?, apiVersion?, today: string}} opts
+ * @param {{ref: string, done: boolean}[]} changes
+ * @param {typeof fetch} fetchImpl
+ */
+export async function pushSkylightChanges(opts, changes, fetchImpl) {
+  const list = (changes || []).filter((c) => c && typeof c.ref === 'string');
+  if (!list.length) return { results: [] };
+  const { get, put, fid } = await connect(opts, fetchImpl);
+  let chores = null; // loaded only if a one-time chore's date is refused (see below)
+
+  const results = [];
+  for (const { ref, done } of list) {
+    const target = parseChoreRef(ref);
+    if (!target) { results.push({ ref, ok: false, retry: false, error: 'Only Skylight chores can be checked off from DayTask.' }); continue; }
+    const path = `/api/frames/${fid}/chores/${encodeURIComponent(target.id)}/completions`;
+    const status = done ? 'complete' : 'pending';
+    try {
+      let r = await put(path, target.date ? { status, instance_date: target.date } : { status });
+      // A one-time chore might not take an occurrence date. Only then is it sent without one:
+      // without a date, a repeating chore would be checked off as a whole series.
+      if ((r.status === 400 || r.status === 422) && target.date) {
+        chores ??= await loadChores(get, fid, opts.today || target.date);
+        const c = chores.find((x) => String(x.id) === target.id || String(x.id).startsWith(`${target.id}-`));
+        if (c && !isRepeating(c.attributes)) r = await put(path, { status });
+      }
+      if (r.ok) { results.push({ ref, ok: true }); continue; }
+      const why = await said(r);
+      if (r.status === 404) results.push({ ref, ok: false, retry: false, error: `That chore is no longer in Skylight (HTTP 404${why}).` });
+      else results.push({ ref, ok: false, retry: r.status >= 500 || r.status === 429, error: `Skylight refused (HTTP ${r.status}${why}).` });
+    } catch (err) {
+      results.push({ ref, ok: false, retry: true, error: err?.message || String(err) });
+    }
+  }
+  return { results };
 }
