@@ -182,6 +182,7 @@ with sync_playwright() as p:
     check(notifies(desk) == [], 'adding tasks never pops up a Windows notification')
 
     # Drag "Review Lyra crash fix" to the top of the work list.
+    desk.locator('ul[data-list="work"]').evaluate("el => el.scrollIntoView({block: 'center'})")  # away from the screen edge
     src = desk.locator('ul[data-list="work"] li', has_text='Review Lyra').locator('.drag')
     dst = desk.locator('ul[data-list="work"] li').first
     sb, db_ = boxes(desk, src, dst)
@@ -197,6 +198,7 @@ with sync_playwright() as p:
     def drag_onto(pg, src_title, dst_title, release=True):
         src = pg.locator('li.task', has_text=src_title).first.locator('.drag')
         dst = pg.locator('li.task', has_text=dst_title).first.locator('.row')
+        dst.evaluate("el => el.scrollIntoView({block: 'center'})")
         a, b = boxes(pg, src, dst)
         x0, y0 = a['x'] + 5, a['y'] + 5
         x1, y1 = b['x'] + b['width'] / 2, b['y'] + b['height'] / 2
@@ -234,8 +236,11 @@ with sync_playwright() as p:
     desk.close()
     desk = open_page(browser, 0, 0, MON_10, 'desktop-reopen', desktop_host=True, ctx=desk_ctx)
     n = notifies(desk)
-    check(len(n) == 1 and n[0]['title'] == '1 item due soon' and 'Order relay: due in 3 days' in n[0]['body'],
+    check(len(n) == 1 and n[0]['title'] == '1 item due soon' and 'Work: Order relay, due in 3 days' in n[0]['body'],
           f'Windows notification when the app opens: {n}')
+    check(desk.locator('.due-banner .due-group[data-due-group="work"] .due-group-head').count() == 1
+          and 'Work' in desk.inner_text('.due-banner .due-group[data-due-group="work"] .due-group-head'),
+          'due-soon box splits items under list headings')
     desk.reload(); desk.wait_for_selector('#band .day'); desk.wait_for_timeout(300)
     check(len(notifies(desk)) == 1, 'notification shows again on the next open')
     desk.wait_for_timeout(200)

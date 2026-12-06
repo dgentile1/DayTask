@@ -455,3 +455,22 @@ test('Extend day button: the old "minutes from when it appears" setting is conve
   assert.equal(normalizeSettings({ extendPromptMinutes: 15, extendVisibleMinutes: 25, extendAfterMinutes: 5 }).extendAfterMinutes, 5); // new value wins
   assert.equal('extendVisibleMinutes' in normalizeSettings({ extendVisibleMinutes: 25 }), false);
 });
+
+test('due-soon items split by list, in the same order as the lists on Tasks', async () => {
+  const { dueSoonItems, dueSoonGroups } = await import('../web/js/core/schedule.js');
+  const t = (id, context, dueDate, extra = {}) => ({ id, title: id, context, dueDate, sortKey: 0, subtasks: [], ...extra });
+  const tasks = [
+    t('home-a', 'home', '2026-11-04'), t('work-a', 'work', '2026-11-05'), t('work-b', 'work', '2026-11-03', { priority: 'high' }),
+    t('app-a', 'app', '2026-11-04'), t('side-a', 'c-side1', '2026-11-04'), t('loose', null, '2026-11-04'), t('gone-list', 'c-gone99', '2026-11-04'),
+  ];
+  const items = dueSoonItems(tasks, '2026-11-04', 3);
+  const cats = [{ id: 'c-side1', name: 'Side' }];
+  const shape = (gs) => gs.map((g) => [g.key, g.items.map((i) => i.title)]);
+  // Work hours: Needs sorting first (incl. a deleted list's task), then Work, Home, your lists, App.
+  assert.deepEqual(shape(dueSoonGroups(items, 'work', cats)), [
+    [null, ['loose', 'gone-list']], ['work', ['work-b', 'work-a']], ['home', ['home-a']], ['c-side1', ['side-a']], ['app', ['app-a']]]);
+  // After hours: Home before Work.
+  assert.deepEqual(shape(dueSoonGroups(items, 'home', cats)).map((g) => g[0]), [null, 'home', 'work', 'c-side1', 'app']);
+  // Lists with nothing due are left out.
+  assert.deepEqual(shape(dueSoonGroups(dueSoonItems([tasks[0]], '2026-11-04', 3), 'work')), [['home', ['home-a']]]);
+});

@@ -400,6 +400,22 @@ export function dueSoonItems(tasks, today, dueSoonDays) {
 }
 
 /**
+ * Due-soon items split by list, in the same order as the lists on Tasks: Needs sorting, then
+ * Work and Home (Work first during work hours, Home first otherwise), your own lists, then App.
+ * Each group keeps dueSoonItems' order. Returns [{ key, items }] for lists that have items;
+ * key is the context ('work', 'home', 'app', 'c-...') or null for Needs sorting.
+ */
+export function dueSoonGroups(items, mode, categories = []) {
+  const customIds = categories.map((c) => c.id);
+  const known = new Set(['work', 'home', 'app', ...customIds]);
+  const order = [null, ...(mode === 'work' ? ['work', 'home'] : ['home', 'work']), ...customIds, 'app'];
+  const keyOf = (i) => (known.has(i.task.context) ? i.task.context : null);
+  return order
+    .map((key) => ({ key, items: items.filter((i) => keyOf(i) === key) }))
+    .filter((g) => g.items.length);
+}
+
+/**
  * Carried over: an open task (or an open subtask of it) that wasn't finished in time.
  * Work tasks carry over once work hours end on the due date; home tasks once the date
  * has passed. Nothing is rewritten: it stops as soon as the item is checked off or its

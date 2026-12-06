@@ -1,7 +1,7 @@
 import * as store from './data/store.js'; // sign-in and live updates
 import * as sync from './data/sync.js';   // all task/settings reads and writes (offline-first)
 import {
-  normalizeSettings, scheduleState, buildTodayView, listSiblings, dueStatus, dueSoonItems, tasksForDay, dailyForDay, carryInfo, dragGroup, isAppTask, contextLabel, extendWorkDay, endWorkDayNow, extensionKeepsWorkOnTop, applyWorkHoursChange, workComesBack, collapsedAfterFlip,
+  normalizeSettings, scheduleState, buildTodayView, listSiblings, dueStatus, dueSoonItems, dueSoonGroups, tasksForDay, dailyForDay, carryInfo, dragGroup, isAppTask, contextLabel, extendWorkDay, endWorkDayNow, extensionKeepsWorkOnTop, applyWorkHoursChange, workComesBack, collapsedAfterFlip,
   initialSortKey, sortKeyBetween, renormalizeKeys, bySortKey, resolveTimeZone, MAX_STATUS_LIST,
   subtasksToShow, allContexts, listHasTimers, listHasDaily, findCategory, newCategoryId, nextCategoryColor, MAX_CATEGORIES, MAX_CATEGORY_NAME,
   dayOffInfo, isWorkDate, holidayRule, holidayDate, US_HOLIDAYS,
@@ -212,8 +212,10 @@ function maybeSendDailyReminder() {
   notifiedOn = today;
   const list = dueSoonItems(state.tasks, today, state.settings.dueSoonDays);
   if (!list.length) return;
-  const lines = list.slice(0, 4).map((i) =>
-    `${i.priority === 'high' ? '(High) ' : ''}${i.subtask ? `${i.task.title} › ${i.title}` : i.title}: ${dueLabel(i).text.toLowerCase()}`);
+  // Same grouping and order as the lists on Tasks (Work first during work hours), each line naming its list.
+  const groups = dueSoonGroups(list, state.sched.mode, cats());
+  const lines = groups.flatMap((g) => g.items.map((i) => ({ g, i }))).slice(0, 4).map(({ g, i }) =>
+    `${ctxName(g.key)}: ${i.priority === 'high' ? '(High) ' : ''}${i.subtask ? `${i.task.title} › ${i.title}` : i.title}, ${dueLabel(i).text.toLowerCase()}`);
   if (list.length > 4) lines.push(`and ${list.length - 4} more`);
   host.notify(`${list.length} item${list.length === 1 ? '' : 's'} due soon`, lines.join('\n'));
 }
@@ -241,7 +243,10 @@ function dueBannerHtml() {
       <strong>${esc(heading)}</strong>
       <button class="link" data-act="toggle-due-banner" aria-expanded="${dueBannerOpen}" aria-controls="due-list">${dueBannerOpen ? 'Hide' : 'Show'}</button>
     </div>
-    <ul id="due-list"${dueBannerOpen ? '' : ' hidden'}>${list.map((i) => {
+    <div id="due-list"${dueBannerOpen ? '' : ' hidden'}>${dueSoonGroups(list, state.sched.mode, cats()).map((g) => `
+      <div class="due-group" data-due-group="${esc(g.key || 'none')}">
+        <h3 class="due-group-head${g.key && /^c-/.test(g.key) ? ` ctx-${esc(g.key)}` : ''}">${esc(ctxName(g.key))} <span class="count">${g.items.length}</span></h3>
+        <ul>${g.items.map((i) => {
       const d = dueLabel(i);
       return `<li><span class="due-item">
           <button class="link-plain" data-act="open-task" data-id="${esc(i.task.id)}">${esc(i.title)}</button>
@@ -250,6 +255,7 @@ function dueBannerHtml() {
         </span>
         <span class="${d.cls}">${esc(d.text)}</span></li>`;
     }).join('')}</ul>
+      </div>`).join('')}</div>
   </div>`;
 }
 

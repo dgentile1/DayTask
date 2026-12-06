@@ -265,6 +265,15 @@ ul.tasks { list-style: none; margin: 0; padding: 0; }
 .due-banner ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
 .due-banner li { display: flex; justify-content: space-between; gap: 10px; font-size: .95rem; }
 .due-banner li > span:last-child { flex: none; font-size: .85rem; }
+/* Due-soon items split by list, in the same order as the lists on Tasks */
+.due-group + .due-group { margin-top: 8px; }
+.due-group-head { margin: 6px 0 0; font-size: .85rem; display: flex; align-items: baseline; gap: 6px; }
+.due-group-head .count { color: var(--muted); font-weight: 400; font-size: .8rem; }
+.due-group[data-due-group="work"] .due-group-head { color: var(--work-text); }
+.due-group[data-due-group="home"] .due-group-head { color: var(--home-text); }
+.due-group[data-due-group="app"] .due-group-head { color: var(--app-text); }
+.due-group[data-due-group="none"] .due-group-head { color: var(--sort); }
+.due-group ul { margin-top: 2px; }
 .link-plain { background: none; border: 0; padding: 0; text-align: left; color: var(--ink); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
 
 /* Calendar display mode */
