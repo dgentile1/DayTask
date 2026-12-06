@@ -412,17 +412,19 @@ test('App list: its own section after Work and Home, carried over like Home', as
   assert.deepEqual(listSiblings(tasks, 'app').map((t) => t.id), ['a1', 'a2']);
 });
 
-test('collapsedAfterFlip: Work on top opens Work; Home on top folds Work and opens Home', async () => {
+test('collapsedAfterFlip: the list on top opens, every other list folds', async () => {
   const { collapsedAfterFlip } = await import('../web/js/core/schedule.js');
   const sorted = (s) => [...s].sort();
-  // Work day ends: Work folds away, Home opens, App is left alone.
-  assert.deepEqual(sorted(collapsedAfterFlip(['home', 'app'], 'work', 'home')), ['app', 'work']);
-  // Work comes back on top (morning, or Extend day): Work opens, Home left as it is.
-  assert.deepEqual(sorted(collapsedAfterFlip(['work', 'app'], 'home', 'work')), ['app']);
-  assert.deepEqual(sorted(collapsedAfterFlip(['work', 'home'], 'home', 'work')), ['home']);
-  // No flip, or nothing known yet: unchanged.
-  assert.deepEqual(sorted(collapsedAfterFlip(['work'], 'home', 'home')), ['work']);
-  assert.deepEqual(sorted(collapsedAfterFlip(['home'], null, 'home')), ['home']);
+  const lists = ['work', 'home', 'c-abcd', 'app'];
+  // Work day ends: Home opens, Work, your own list and App fold. The Skylight fold is kept.
+  assert.deepEqual(sorted(collapsedAfterFlip(['home', 'skylight'], 'work', 'home', lists)), ['app', 'c-abcd', 'skylight', 'work']);
+  // Work comes back on top (morning, or Extend day): Work opens, the rest fold.
+  assert.deepEqual(sorted(collapsedAfterFlip(['work'], 'home', 'work', lists)), ['app', 'c-abcd', 'home']);
+  // No flip: lists you opened or folded by hand are left alone.
+  assert.deepEqual(sorted(collapsedAfterFlip(['work'], 'home', 'home', lists)), ['work']);
+  assert.deepEqual(sorted(collapsedAfterFlip([], 'work', 'work', lists)), []);
+  // First launch on a device: only the top list open.
+  assert.deepEqual(sorted(collapsedAfterFlip([], null, 'home', lists)), ['app', 'c-abcd', 'work']);
 });
 
 test('Extend day button: kept up a set number of minutes after work ends', async () => {

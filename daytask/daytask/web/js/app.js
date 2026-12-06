@@ -102,11 +102,11 @@ function setSectionCollapsed(key, isCollapsed) {
   if (isCollapsed) sectionState.collapsed.add(key); else sectionState.collapsed.delete(key);
   saveSections();
 }
-/** When Work or Home goes on top, open that list (and fold Work away once the work day is over). */
+/** When Work or Home goes on top, open that list and fold all the others. */
 function syncSectionsToMode() {
   const mode = state.sched?.mode;
   if (!mode || mode === sectionState.mode) return;
-  sectionState.collapsed = collapsedAfterFlip(sectionState.collapsed, sectionState.mode, mode);
+  sectionState.collapsed = collapsedAfterFlip(sectionState.collapsed, sectionState.mode, mode, allContexts(cats()));
   sectionState.mode = mode;
   saveSections();
 }

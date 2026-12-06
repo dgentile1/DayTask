@@ -625,15 +625,15 @@ export function switchMinutesFor(day, settings) {
 }
 
 /**
- * Which Today sections ('work' / 'home' / 'app') are collapsed once the lists flip.
- * Work going on top opens Work. Home going on top (the work day is over, or ended early)
- * folds Work away and opens Home. No flip, or no earlier mode known: left as they are.
+ * Which Today lists are collapsed once Work and Home swap places: the list now on top opens
+ * and every other list (Work or Home, your own lists, App) folds away. `lists` is every list
+ * key. No flip: left as they are, so lists you opened or folded by hand stay that way until
+ * the next swap. No earlier mode known (first launch on this device): treated as a swap.
  */
-export function collapsedAfterFlip(collapsed, prevMode, mode) {
-  const next = new Set(collapsed);
-  if (!prevMode || prevMode === mode) return next;
-  if (mode === 'work') next.delete('work');
-  else { next.add('work'); next.delete('home'); }
+export function collapsedAfterFlip(collapsed, prevMode, mode, lists = ['work', 'home', 'app']) {
+  if (prevMode === mode) return new Set(collapsed);
+  const next = new Set([...collapsed].filter((k) => !lists.includes(k))); // keeps e.g. the Skylight block's fold
+  for (const k of lists) if (k !== mode) next.add(k);
   return next;
 }
 
