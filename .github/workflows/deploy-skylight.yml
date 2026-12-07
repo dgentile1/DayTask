@@ -52,7 +52,8 @@ jobs:
 
       # --no-verify-jwt: the function checks your DayTask sign-in and the allow list itself
       # (see index.ts); Supabase's own check can wrongly refuse signed-in calls.
+      # --yes: a run on GitHub can't answer the "deploy to this project?" question.
       - name: Deploy
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-        run: supabase functions deploy skylight --project-ref "${{ steps.project.outputs.ref }}" --no-verify-jwt
+        run: supabase functions deploy skylight --remote="${{ steps.project.outputs.ref }}" --no-verify-jwt --yes
