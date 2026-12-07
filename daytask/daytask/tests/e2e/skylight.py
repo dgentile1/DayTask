@@ -170,13 +170,17 @@ window.__functions = { skylight: window.__skylightOk };
 // pulls say the refs in window.__skyDone were checked off in Skylight.
 window.__skyDone = [];
 window.__pushResult = null;
+window.__extraItems = [];
+window.__skyNotes = {};
 window.__skylightBoth = async (body) => {
   if (body.action === 'push') {
     window.__skylightCalls.push(body);
     return { data: { results: body.changes.map((c) => window.__pushResult ? { ref: c.ref, ...window.__pushResult } : { ref: c.ref, ok: true }) }, error: null };
   }
   const r = await window.__skylightOk(body);
+  r.data.items = [...r.data.items, ...window.__extraItems];
   r.data.done = (body.check || []).filter((ref) => window.__skyDone.includes(ref));
+  r.data.notes = Object.fromEntries((body.check || []).filter((ref) => ref in window.__skyNotes).map((ref) => [ref, window.__skyNotes[ref]]));
   return r;
 };
 """
@@ -348,6 +352,30 @@ with sync_playwright() as p:
     pg.click('[data-act="skylight-error-close"][data-kind="push"]'); pg.wait_for_timeout(150)
     check(pg.locator('.sky-error').count() == 0, '× closes it')
     pg.evaluate("window.__pushResult = null; window.__functions.skylight = window.__skylightOk")
+
+    # --- chore notes from Skylight: into the DayTask note under the From Skylight line, kept up to date unless edited
+    MOW = 'skylight:chore:m:2026-11-02'
+    H = "From Skylight (Derrick's chore)"
+    pg.evaluate(f"""window.__functions.skylight = window.__skylightBoth;
+      window.__extraItems = [{{ ref: '{MOW}', kind: 'chore', title: 'Mow lawn', dueDate: '2026-11-02', person: 'Derrick', repeating: false, description: 'Front yard only' }}]""")
+    pull()
+    check(sky_rows('Mow lawn')[0]['note'] == H + '\n\nFront yard only', f"new chore's note has the Skylight note: {sky_rows('Mow lawn')[0]['note']!r}")
+    open_home(pg)
+    task_li('Mow lawn').locator('[data-act="expand"]').click(); pg.wait_for_timeout(150)
+    check('Front yard only' in task_li('Mow lawn').locator('textarea[data-field="note"]').input_value(), 'shown in the task editor')
+    task_li('Mow lawn').locator('[data-act="expand"]').click(); pg.wait_for_timeout(150)
+    pg.evaluate(f"window.__skyNotes = {{ '{MOW}': 'Front and back yard' }}")
+    pull()
+    check(sky_rows('Mow lawn')[0]['note'] == H + '\n\nFront and back yard', f"changed in Skylight: updated here: {sky_rows('Mow lawn')[0]['note']!r}")
+    open_home(pg)
+    task_li('Mow lawn').locator('[data-act="expand"]').click(); pg.wait_for_timeout(150)
+    box = task_li('Mow lawn').locator('textarea[data-field="note"]')
+    box.fill(H + '\n\nFront and back yard. Borrow the neighbour\'s edger.'); box.press('Tab'); pg.wait_for_timeout(400)
+    task_li('Mow lawn').locator('[data-act="expand"]').click(); pg.wait_for_timeout(150)
+    pg.evaluate(f"window.__skyNotes = {{ '{MOW}': 'Back yard only' }}")
+    pull()
+    check(sky_rows('Mow lawn')[0]['note'].endswith("Borrow the neighbour's edger."), f"edited in DayTask: Skylight's change leaves it alone: {sky_rows('Mow lawn')[0]['note']!r}")
+    pg.evaluate("window.__extraItems = []; window.__skyNotes = {}; window.__functions.skylight = window.__skylightOk")
 
     # --- a failing automatic pull on open shows the red box without being asked
     bad = new_page('skylight-bad', "window.__functions.skylight = window.__skylightFail(401, { error: 'Skylight rejected the email or password.' });")

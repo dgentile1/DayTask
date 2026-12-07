@@ -14,7 +14,7 @@ import { runGranolaImport } from './integrations/granola/importer.js';
 import { parseMcpMeetings, planGranolaSave, latestGranolaUpdate, shownSummary, editToStore, filterNotes, categoryCounts, groupNotesByDay, attendeesLine, reorderCategories, moveCategory, MAX_CATEGORIES as MAX_NOTE_CATEGORIES, MAX_CATEGORY_LENGTH as MAX_NOTE_CATEGORY_LENGTH } from './integrations/granola/notes.js';
 import { renderMarkdown } from './core/markdown.js';
 import { GranolaMcp, registerClient, startDeviceSignIn, waitForApproval, refreshSignIn, revokeSignIn, runGranolaSync, granolaLoginStore, withGranolaLock } from './integrations/granola/mcp.js';
-import { runSkylightImport } from './integrations/skylight/importer.js';
+import { runSkylightImport, skylightNoteUpdates, noteFingerprintsToCheck } from './integrations/skylight/importer.js';
 import { createSkylightPusher, skylightChoreRef, tasksDoneInSkylight } from './integrations/skylight/push.js';
 import { host } from './host.js';
 import { WEB_VERSION } from './version.js';
@@ -3280,6 +3280,7 @@ async function doSkylightPull({ auto = false } = {}) {
       logImport: sync.logImport,
     });
     const closed = await closeDoneInSkylight(res.done);
+    await updateSkylightNotes(res.notes);
     state.skylightError = null;
     state.skylightResult = { ...result, warnings: res.warnings || [] };
     const said = [];
@@ -3314,6 +3315,17 @@ function startSkylightPusher() {
 function openSkylightChoreRefs() {
   const pending = new Set(skylight?.pendingRefs() || []);
   return state.tasks.filter((t) => !t.completedAt && skylightChoreRef(t) && !pending.has(t.sourceRef)).map((t) => t.sourceRef);
+}
+
+/** Brings in chore notes changed in Skylight, on tasks whose note you haven't edited (and aren't editing now). */
+async function updateSkylightNotes(notesByRef) {
+  if (!notesByRef || !Object.keys(notesByRef).length) return;
+  const tasks = state.tasks.filter((t) => t.id !== state.expandedId); // an open editor is left alone
+  const written = await sync.existingImportFingerprints(noteFingerprintsToCheck(tasks, notesByRef));
+  for (const u of skylightNoteUpdates(tasks, notesByRef, written)) {
+    await patchTask(u.id, { note: u.note });
+    sync.logImport(u.fingerprint, u.id);
+  }
 }
 
 /** Checks off open tasks whose chores were checked off in Skylight. Returns how many. */

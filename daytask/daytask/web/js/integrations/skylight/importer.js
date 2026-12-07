@@ -5,7 +5,7 @@
 // Skylight reference) are skipped, so pressing the button again doesn't duplicate them.
 
 /**
- * @param {{ref: string, kind: 'chore'|'list', title: string, dueDate: string|null, person?: string, list?: string|null, repeating?: boolean}[]} items
+ * @param {{ref: string, kind: 'chore'|'list', title: string, dueDate: string|null, person?: string, list?: string|null, repeating?: boolean, description?: string}[]} items
  * @param {{userId?: string,
  *          existingFingerprints: (fps: string[]) => Promise<Set<string>>,
  *          addTask: (task: object) => Promise<object>,
@@ -31,6 +31,8 @@ export async function runSkylightImport(items, deps) {
       sourceRef: item.ref,
     });
     await deps.logImport(item.ref, task.id);
+    // Remember the note as DayTask wrote it, so a later change in Skylight can update it (see skylightNoteUpdates).
+    if (cleanNote(item.description)) await deps.logImport(noteFingerprint(task.id, task.note ?? skylightNote(item)), task.id);
     seen.add(item.ref);
     added.push(task);
   }
@@ -64,9 +66,52 @@ export function skylightTaskId(userId, ref) {
   return `${y.slice(0, 8)}-${y.slice(8, 12)}-${y.slice(12, 16)}-${y.slice(16, 20)}-${y.slice(20, 32)}`;
 }
 
-/** Where the task came from in Skylight, shown as the task's note. */
+/**
+ * The task's note: where it came from in Skylight, then the chore's own note from Skylight, if any.
+ */
 export function skylightNote(item) {
   if (item.kind === 'list') return `From Skylight list: ${item.list || 'list'}`;
   const who = item.person ? `${item.person}'s chore` : 'chore';
-  return `From Skylight (${who}${item.repeating ? ', repeats' : ''})`;
+  return withSkylightNote(`From Skylight (${who}${item.repeating ? ', repeats' : ''})`, item.description);
+}
+
+const cleanNote = (text) => String(text ?? '').replace(/\r\n?/g, '\n').trim();
+const withSkylightNote = (header, description) => (cleanNote(description) ? `${header}\n\n${cleanNote(description)}` : header);
+
+/**
+ * Import-log entry meaning "this task's note is exactly what DayTask wrote from Skylight".
+ * Any edit of yours changes the text, so the entry no longer matches and your note is left alone.
+ */
+export const noteFingerprint = (taskId, note) => `skylight-note:${taskId}:${skylightTaskId('note', String(note ?? ''))}`;
+
+/**
+ * Notes to update on open Skylight chores after their notes changed in Skylight (or to fill in on
+ * ones imported before notes came across). Only notes you haven't edited: the note is just the
+ * "From Skylight (...)" line (imported before notes came across), or matches what DayTask last
+ * wrote (its fingerprint is in `written`). Pure, so it's unit-tested.
+ * @param {object[]} tasks
+ * @param {Record<string, string>} notesByRef  { ref: chore's current note in Skylight }
+ * @param {Set<string>} written  note fingerprints from the import log
+ * @returns {{ id: string, note: string, fingerprint: string }[]}
+ */
+export function skylightNoteUpdates(tasks, notesByRef, written) {
+  const out = [];
+  for (const t of tasks || []) {
+    if (t.source !== 'skylight' || t.completedAt || !notesByRef || !(t.sourceRef in notesByRef)) continue;
+    const note = String(t.note ?? '');
+    const header = note.split('\n')[0];
+    if (!header.startsWith('From Skylight (')) continue; // not a note DayTask wrote
+    const untouched = note === header || written.has(noteFingerprint(t.id, note));
+    if (!untouched) continue;
+    const next = withSkylightNote(header, notesByRef[t.sourceRef]);
+    if (next !== note) out.push({ id: t.id, note: next, fingerprint: noteFingerprint(t.id, next) });
+  }
+  return out;
+}
+
+/** The note fingerprints worth looking up for these tasks (see skylightNoteUpdates). */
+export function noteFingerprintsToCheck(tasks, notesByRef) {
+  return (tasks || [])
+    .filter((t) => t.source === 'skylight' && !t.completedAt && notesByRef && t.sourceRef in notesByRef && String(t.note ?? '').includes('\n'))
+    .map((t) => noteFingerprint(t.id, t.note));
 }

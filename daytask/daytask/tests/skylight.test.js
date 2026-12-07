@@ -3,9 +3,9 @@
 // be checked against the real service while building (see README "Skylight").
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchSkylightItems, pickChores, pickListItems, parseLoginForm, pageMessage, parseChoreRef, pickDoneRefs, pushSkylightChanges } from '../supabase/functions/skylight/skylight.js';
+import { fetchSkylightItems, pickChores, pickListItems, parseLoginForm, pageMessage, parseChoreRef, pickDoneRefs, pushSkylightChanges, pickNotes, choreNote } from '../supabase/functions/skylight/skylight.js';
 import { skylightChoreRef, queueChange, afterSend, tasksDoneInSkylight, createSkylightPusher } from '../web/js/integrations/skylight/push.js';
-import { runSkylightImport, skylightNote } from '../web/js/integrations/skylight/importer.js';
+import { runSkylightImport, skylightNote, skylightNoteUpdates, noteFingerprint, noteFingerprintsToCheck } from '../web/js/integrations/skylight/importer.js';
 import { normalizeSettings } from '../web/js/core/schedule.js';
 
 const TODAY = '2026-11-28';
@@ -439,4 +439,62 @@ test('pusher: changes left from last time are sent when the app starts', async (
   await t.p.flush();
   assert.deepEqual(sent, [[{ ref: 'r9', done: true }]]);
   assert.equal(t.p.size(), 0);
+});
+
+// ---------------------------------------------------------------- chore notes from Skylight
+
+test('choreNote and pickChores: the chore\'s note (description) comes along, tidied', () => {
+  assert.equal(choreNote({ description: '  Bins by the curb\r\nRecycling too  ' }), 'Bins by the curb\nRecycling too');
+  assert.equal(choreNote({}), '');
+  const got = pickChores([chore('a', 'Trash', '2026-11-28', '1', { description: 'Bins by the curb' }), chore('b', 'Dog', '2026-11-28', '1')], ['1'], { 1: 'Derrick' }, TODAY);
+  assert.deepEqual(got.map((i) => [i.title, i.description]), [['Dog', ''], ['Trash', 'Bins by the curb']]);
+});
+
+test('fetchSkylightItems: current notes of the open chores asked about, empty ones included', async () => {
+  const { fetchImpl } = fakeSkylight({ chores: [chore('a', 'Trash', '2026-11-28', '1', { description: 'Curb' }), chore('b', 'Dog', '2026-11-28', '1'), chore('c', 'Mow', '2026-11-28', '1', { description: 'x' })] });
+  const got = await fetchSkylightItems({ ...LOGIN, people: ['Derrick'], lists: [], check: ['skylight:chore:a:2026-11-28', 'skylight:chore:b:2026-11-28'] }, fetchImpl);
+  assert.deepEqual(got.notes, { 'skylight:chore:a:2026-11-28': 'Curb', 'skylight:chore:b:2026-11-28': '' });
+  assert.deepEqual(pickNotes([], ['x']), {});
+});
+
+test('skylightNote: the Skylight note goes under the "From Skylight" line', () => {
+  assert.equal(skylightNote({ kind: 'chore', person: 'Derrick', repeating: true, description: 'Bins by the curb' }), 'From Skylight (Derrick\'s chore, repeats)\n\nBins by the curb');
+  assert.equal(skylightNote({ kind: 'chore', person: 'Derrick', description: '  ' }), 'From Skylight (Derrick\'s chore)');
+});
+
+test('runSkylightImport: a chore with a note remembers the note as written, for later updates', async () => {
+  const log = [];
+  await runSkylightImport([{ ref: 'skylight:chore:a:2026-11-28', kind: 'chore', title: 'Trash', dueDate: null, person: 'Derrick', description: 'Curb' },
+    { ref: 'skylight:chore:b:2026-11-28', kind: 'chore', title: 'Dog', dueDate: null, person: 'Derrick', description: '' }], {
+    existingFingerprints: async () => new Set(),
+    addTask: async (t) => ({ ...t, id: `T-${t.title}` }),
+    logImport: async (fp, id) => log.push([fp, id]),
+  });
+  assert.deepEqual(log, [
+    ['skylight:chore:a:2026-11-28', 'T-Trash'],
+    [noteFingerprint('T-Trash', 'From Skylight (Derrick\'s chore)\n\nCurb'), 'T-Trash'],
+    ['skylight:chore:b:2026-11-28', 'T-Dog'],
+  ]);
+});
+
+test('skylightNoteUpdates: fills in and follows Skylight, but never touches a note you edited', () => {
+  const H = 'From Skylight (Derrick\'s chore)';
+  const t = (id, note, extra = {}) => skyTask(id, `skylight:chore:${id}:none`, { note, ...extra });
+  const tasks = [
+    t('old', H),                                   // imported before notes came across: filled in
+    t('same', `${H}\n\nCurb`),                     // written by DayTask, unchanged in Skylight: nothing to do
+    t('changed', `${H}\n\nOld text`),              // written by DayTask, changed in Skylight: updated
+    t('cleared', `${H}\n\nGone`),                  // note removed in Skylight: back to just the line
+    t('mine', `${H}\n\nCurb, and my own words`),   // you edited it: left alone
+    t('mine2', 'My own note'),                     // you replaced it: left alone
+    t('done', H, { completedAt: '2026-11-28T09:00:00Z' }), // checked off: left alone
+    t('notasked', H),                              // Skylight didn't say: left alone
+  ];
+  const notes = { 'skylight:chore:old:none': 'Curb', 'skylight:chore:same:none': 'Curb', 'skylight:chore:changed:none': 'New text',
+    'skylight:chore:cleared:none': '', 'skylight:chore:mine:none': 'Curb', 'skylight:chore:mine2:none': 'Curb', 'skylight:chore:done:none': 'Curb' };
+  const written = new Set([noteFingerprint('same', `${H}\n\nCurb`), noteFingerprint('changed', `${H}\n\nOld text`), noteFingerprint('cleared', `${H}\n\nGone`)]);
+  const got = skylightNoteUpdates(tasks, notes, written);
+  assert.deepEqual(got.map((u) => [u.id, u.note]), [['old', `${H}\n\nCurb`], ['changed', `${H}\n\nNew text`], ['cleared', H]]);
+  assert.equal(got[1].fingerprint, noteFingerprint('changed', `${H}\n\nNew text`));
+  assert.deepEqual(noteFingerprintsToCheck(tasks, notes).length, 4, 'looks up only notes with more than the From Skylight line');
 });

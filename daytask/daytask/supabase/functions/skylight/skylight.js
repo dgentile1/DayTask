@@ -53,6 +53,20 @@ export function parseChoreRef(ref) {
   return { id: m[1], date: m[2] === 'none' ? null : m[2] };
 }
 
+/** A chore's note ("description" in Skylight's API), trimmed; '' if none. */
+export const choreNote = (a = {}) => String(a.description ?? a.notes ?? a.note ?? '').replace(/\r\n?/g, '\n').trim();
+
+/** Of the references asked about, each chore's current note (so DayTask can keep its copy up to date). */
+export function pickNotes(chores, refs) {
+  const asked = new Set(refs || []);
+  const out = {};
+  for (const c of chores || []) {
+    const ref = choreRef(c);
+    if (asked.has(ref)) out[ref] = choreNote(c.attributes);
+  }
+  return out;
+}
+
 /** Of the references asked about, the chores Skylight shows as checked off. Pure, so it's unit-tested. */
 export function pickDoneRefs(chores, refs) {
   const asked = new Set(refs || []);
@@ -94,6 +108,7 @@ export function pickChores(chores, personIds, personNames, today) {
       person: personNames[who] || '',
       list: null,
       repeating,
+      description: choreNote(a),
     });
   }
   return [...out.values()].sort((x, y) => (x.dueDate || '9999').localeCompare(y.dueDate || '9999') || x.title.localeCompare(y.title));
@@ -342,7 +357,8 @@ async function loadChores(get, fid, today) {
  *   token: a Skylight access token to use instead of signing in; apiVersion: overrides SKYLIGHT_API_VERSION;
  *   people: profile names on Skylight's chore chart (e.g. ["Derrick"]); lists: Skylight list names to include;
  *   frame: which Skylight calendar, by name or id, if the account has more than one;
- *   check: chore references of open DayTask tasks; the ones checked off in Skylight come back in `done`.
+ *   check: chore references of open DayTask tasks; the ones checked off in Skylight come back in `done`,
+ *          and each one's current note in `notes` ({ ref: note }).
  * @param {typeof fetch} fetchImpl
  */
 export async function fetchSkylightItems(opts, fetchImpl) {
@@ -371,10 +387,12 @@ export async function fetchSkylightItems(opts, fetchImpl) {
   // 4. Chores (Skylight's chore chart / Tasks tab), and which of DayTask's open ones were checked off there.
   let items = [];
   let done = [];
+  let notes = {};
   if (Object.keys(personNames).length || check.length) {
     const chores = await loadChores(get, fid, today);
     if (Object.keys(personNames).length) items = pickChores(chores, Object.keys(personNames), personNames, today);
     done = pickDoneRefs(chores, check);
+    notes = pickNotes(chores, check);
   }
 
   // 5. Named lists.
@@ -393,7 +411,7 @@ export async function fetchSkylightItems(opts, fetchImpl) {
     }
   }
 
-  return { items, done, people: Object.values(personNames), lists: listsFound, warnings };
+  return { items, done, notes, people: Object.values(personNames), lists: listsFound, warnings };
 }
 
 /**
