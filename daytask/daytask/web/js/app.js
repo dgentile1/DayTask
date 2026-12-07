@@ -14,7 +14,7 @@ import { runGranolaImport } from './integrations/granola/importer.js';
 import { parseMcpMeetings, planGranolaSave, latestGranolaUpdate, shownSummary, editToStore, filterNotes, categoryCounts, groupNotesByDay, attendeesLine, reorderCategories, moveCategory, MAX_CATEGORIES as MAX_NOTE_CATEGORIES, MAX_CATEGORY_LENGTH as MAX_NOTE_CATEGORY_LENGTH } from './integrations/granola/notes.js';
 import { renderMarkdown } from './core/markdown.js';
 import { GranolaMcp, registerClient, startDeviceSignIn, waitForApproval, refreshSignIn, revokeSignIn, runGranolaSync, granolaLoginStore, withGranolaLock } from './integrations/granola/mcp.js';
-import { runSkylightImport, skylightNoteUpdates, noteFingerprintsToCheck } from './integrations/skylight/importer.js';
+import { runSkylightImport, planSkylightSync, syncFingerprintsToCheck, titleFingerprint, noteFingerprint, splitSkylightNote } from './integrations/skylight/importer.js';
 import { createSkylightPusher, skylightChoreRef, tasksDoneInSkylight } from './integrations/skylight/push.js';
 import { host } from './host.js';
 import { WEB_VERSION } from './version.js';
@@ -284,7 +284,7 @@ async function addTask(fields) {
   return saved;
 }
 
-async function patchTask(id, patch) {
+async function patchTask(id, patch, { fromSkylight = false } = {}) {
   const t = find(id);
   if (!t) return;
   if ('context' in patch && patch.context !== t.context && patch.context) {
@@ -296,6 +296,7 @@ async function patchTask(id, patch) {
     patch.sortKey = initialSortKey({ ...t, ...patch }, listSiblings(state.tasks, patch.context, id));
   }
   Object.assign(t, patch);
+  if (!fromSkylight) sendSkylightEdit(t, patch);
   await applySchedule();
   render();
   await db.updateTask(id, patch);
@@ -1852,6 +1853,7 @@ async function nestTask(srcId, targetId) {
   subsOpen.add(targetId); // show everything it now holds (folds again next time the app opens)
   render();
   await db.updateTask(targetId, after);
+  sendSkylightEdit(tgt, after);
   await db.deleteTask(srcId);
   toast(`Added to ${tgt.title}`, {
     label: 'Undo',
@@ -1860,6 +1862,7 @@ async function nestTask(srcId, targetId) {
       const restored = await db.insertTask(rest);
       Object.assign(tgt, before);
       await db.updateTask(targetId, before);
+      sendSkylightEdit(tgt, before);
       state.tasks.push(restored);
       render();
     }),
@@ -3258,8 +3261,8 @@ async function doSkylightPull({ auto = false } = {}) {
       people: state.settings.granolaAliases,
       lists: state.settings.skylightLists,
       today: state.sched.today,
-      // Open chores, so the reply says which were checked off in Skylight. Ones still waiting to
-      // be sent there are left out: DayTask's newer state wins.
+      // Open chores, so the reply says which were checked off in Skylight and their names and notes.
+      // Ones with a change still waiting to be sent there are skipped on the way back: DayTask's newer change wins.
       check: openSkylightChoreRefs(),
     });
   } catch (err) {
@@ -3280,12 +3283,13 @@ async function doSkylightPull({ auto = false } = {}) {
       logImport: sync.logImport,
     });
     const closed = await closeDoneInSkylight(res.done);
-    await updateSkylightNotes(res.notes);
+    const updated = await syncSkylightDetails(res);
     state.skylightError = null;
     state.skylightResult = { ...result, warnings: res.warnings || [] };
     const said = [];
     if (!auto || result.added.length) said.push(`added ${result.added.length} task${result.added.length === 1 ? '' : 's'} to Home`);
     if (closed) said.push(`checked off ${closed} done in Skylight`);
+    if (updated) said.push(`updated ${updated} name${updated === 1 ? '' : 's'} or note${updated === 1 ? '' : 's'} changed in Skylight`);
     if (said.length) toast(`Skylight: ${said.join(', ')}`);
   });
   state.skylightBusy = false;
@@ -3313,28 +3317,45 @@ function startSkylightPusher() {
 }
 
 function openSkylightChoreRefs() {
-  const pending = new Set(skylight?.pendingRefs() || []);
-  return state.tasks.filter((t) => !t.completedAt && skylightChoreRef(t) && !pending.has(t.sourceRef)).map((t) => t.sourceRef);
+  return state.tasks.filter((t) => !t.completedAt && skylightChoreRef(t)).map((t) => t.sourceRef);
 }
 
-/** Brings in chore notes changed in Skylight, on tasks whose note you haven't edited (and aren't editing now). */
-async function updateSkylightNotes(notesByRef) {
-  if (!notesByRef || !Object.keys(notesByRef).length) return;
-  const tasks = state.tasks.filter((t) => t.id !== state.expandedId); // an open editor is left alone
-  const written = await sync.existingImportFingerprints(noteFingerprintsToCheck(tasks, notesByRef));
-  for (const u of skylightNoteUpdates(tasks, notesByRef, written)) {
-    await patchTask(u.id, { note: u.note });
-    sync.logImport(u.fingerprint, u.id);
-  }
+/**
+ * A Skylight chore's name or note was changed in DayTask: send it to Skylight (only the part of the
+ * note under the "From Skylight" line), and remember it as the agreed version.
+ */
+function sendSkylightEdit(t, patch) {
+  const ref = skylightChoreRef(t);
+  if (!ref || !skylight) return;
+  const edit = {};
+  if ('title' in patch) { edit.title = t.title; sync.logImport(titleFingerprint(t.id, t.title), t.id); }
+  if ('note' in patch) { edit.description = splitSkylightNote(t.note).description; sync.logImport(noteFingerprint(t.id, t.note), t.id); }
+  if (Object.keys(edit).length) skylight.edit(ref, edit);
+}
+
+/**
+ * After a pull: names and notes changed in Skylight come into DayTask, and ones edited in DayTask
+ * that never reached Skylight are sent (see planSkylightSync). A task open in the editor waits.
+ * Returns how many tasks were updated from Skylight.
+ */
+async function syncSkylightDetails(res) {
+  if (!res?.titles && !res?.notes) return 0;
+  const tasks = state.tasks.filter((t) => t.id !== state.expandedId);
+  const written = await sync.existingImportFingerprints(syncFingerprintsToCheck(tasks));
+  const plan = planSkylightSync(tasks, { titles: res.titles, notes: res.notes }, written, skylight?.pendingRefs('edit') || []);
+  for (const { id, patch } of plan.patches) await patchTask(id, patch, { fromSkylight: true });
+  for (const { fingerprint, id } of plan.log) sync.logImport(fingerprint, id);
+  for (const { ref, edit } of plan.pushes) skylight?.edit(ref, edit);
+  return plan.patches.length;
 }
 
 /** Checks off open tasks whose chores were checked off in Skylight. Returns how many. */
 async function closeDoneInSkylight(doneRefs) {
-  const list = tasksDoneInSkylight(state.tasks, doneRefs, skylight?.pendingRefs() || []);
+  const list = tasksDoneInSkylight(state.tasks, doneRefs, skylight?.pendingRefs('done') || []);
   for (const t of list) {
     await stopTimerIfFor(t.id);
     // Not through setDone: that would send the check-off straight back to Skylight.
-    await patchTask(t.id, { completedAt: new Date().toISOString(), completedOn: state.sched.today });
+    await patchTask(t.id, { completedAt: new Date().toISOString(), completedOn: state.sched.today }, { fromSkylight: true });
   }
   return list.length;
 }

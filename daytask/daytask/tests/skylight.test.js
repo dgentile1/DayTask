@@ -3,9 +3,9 @@
 // be checked against the real service while building (see README "Skylight").
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchSkylightItems, pickChores, pickListItems, parseLoginForm, pageMessage, parseChoreRef, pickDoneRefs, pushSkylightChanges, pickNotes, choreNote } from '../supabase/functions/skylight/skylight.js';
-import { skylightChoreRef, queueChange, afterSend, tasksDoneInSkylight, createSkylightPusher } from '../web/js/integrations/skylight/push.js';
-import { runSkylightImport, skylightNote, skylightNoteUpdates, noteFingerprint, noteFingerprintsToCheck } from '../web/js/integrations/skylight/importer.js';
+import { fetchSkylightItems, pickChores, pickListItems, parseLoginForm, pageMessage, parseChoreRef, pickDoneRefs, pushSkylightChanges, pickNotes, pickTitles, choreNote } from '../supabase/functions/skylight/skylight.js';
+import { skylightChoreRef, queueChange, queueEdit, wireChange, afterSend, tasksDoneInSkylight, createSkylightPusher } from '../web/js/integrations/skylight/push.js';
+import { runSkylightImport, skylightNote, noteFingerprint, titleFingerprint, planSkylightSync, splitSkylightNote, joinSkylightNote, syncFingerprintsToCheck } from '../web/js/integrations/skylight/importer.js';
 import { normalizeSettings } from '../web/js/core/schedule.js';
 
 const TODAY = '2026-11-28';
@@ -20,7 +20,7 @@ const html = (body, status = 200, cookies = []) => ({ ok: status < 300, status, 
 const redirect = (location, cookies = []) => ({ ok: false, status: 302, headers: hdrs({ location }, cookies), text: async () => '' });
 
 /** Fake Skylight: OAuth sign-in (authorize -> login page -> form post -> redirect with code -> token) and the data API. */
-function fakeSkylight({ password = 'pw', chores = [], lists = {}, cats = null, rejectHttpsRedirect = false, signInPage = null, completion = () => 200 } = {}) {
+function fakeSkylight({ password = 'pw', chores = [], lists = {}, cats = null, rejectHttpsRedirect = false, signInPage = null, completion = () => 200, editStatus = () => 200 } = {}) {
   const calls = [];
   let pending = null; // the authorize request waiting for a sign-in
   const fetchImpl = async (url, init = {}) => {
@@ -68,6 +68,8 @@ function fakeSkylight({ password = 'pw', chores = [], lists = {}, cats = null, r
     }
     if (u.pathname === '/api/frames/7/chores') return json({ data: chores });
     const done = u.pathname.match(/^\/api\/frames\/7\/chores\/([^/]+)\/completions$/);
+    const edit = u.pathname.match(/^\/api\/frames\/7\/chores\/([^/]+)$/);
+    if (edit && init.method === 'PUT') { const st = editStatus(decodeURIComponent(edit[1]), JSON.parse(init.body)); return json(st < 300 ? { data: { id: edit[1] } } : { errors: ['nope'] }, st); }
     if (done && init.method === 'PUT') { const st = completion(decodeURIComponent(done[1]), JSON.parse(init.body)); return json(st < 300 ? { data: { id: done[1] } } : { errors: ['nope'] }, st); }
     if (u.pathname === '/api/frames/7/lists') return json({ data: Object.keys(lists).map((name, i) => ({ id: `L${i}`, attributes: { label: name } })) });
     const m = u.pathname.match(/^\/api\/frames\/7\/lists\/L(\d+)$/);
@@ -358,9 +360,9 @@ test('queue: latest change per chore wins; results drop sent, keep retries and a
   assert.deepEqual(q, [{ id: 'b', ref: 'r2', done: true }, { id: 'c', ref: 'r1', done: false }]);
   const sent = [...q];
   q = queueChange(q, 'r2', false, 'd'); // changed while sending
-  const out = afterSend(q, sent, [{ ref: 'r1', ok: true }, { ref: 'r2', ok: true }]);
+  const out = afterSend(q, sent, [{ ref: 'r2', ok: true }, { ref: 'r1', ok: true }]);
   assert.deepEqual(out.queue, [{ id: 'd', ref: 'r2', done: false }]);
-  const out2 = afterSend(sent, sent, [{ ref: 'r1', ok: false, retry: false, error: 'gone' }, { ref: 'r2', ok: false, retry: true }]);
+  const out2 = afterSend(sent, sent, [{ ref: 'r2', ok: false, retry: true }, { ref: 'r1', ok: false, retry: false, error: 'gone' }]);
   assert.deepEqual(out2.queue.map((c) => c.id), ['b']);
   assert.deepEqual(out2.failed.map((f) => f.error), ['gone']);
   assert.equal(out2.retry, true);
@@ -473,28 +475,110 @@ test('runSkylightImport: a chore with a note remembers the note as written, for 
   assert.deepEqual(log, [
     ['skylight:chore:a:2026-11-28', 'T-Trash'],
     [noteFingerprint('T-Trash', 'From Skylight (Derrick\'s chore)\n\nCurb'), 'T-Trash'],
+    [titleFingerprint('T-Trash', 'Trash'), 'T-Trash'],
     ['skylight:chore:b:2026-11-28', 'T-Dog'],
+    [titleFingerprint('T-Dog', 'Dog'), 'T-Dog'],
   ]);
 });
 
-test('skylightNoteUpdates: fills in and follows Skylight, but never touches a note you edited', () => {
+
+// ---------------------------------------------------------------- names and notes edited in DayTask
+
+test('pickTitles: current names of the chores asked about', () => {
+  const chores = [chore('a', 'Trash', '2026-11-28', '1'), chore('b', 'Dog', '2026-11-28', '1')];
+  assert.deepEqual(pickTitles(chores, ['skylight:chore:a:2026-11-28']), { 'skylight:chore:a:2026-11-28': 'Trash' });
+});
+
+test('pushSkylightChanges: edits send only what changed; a repeating chore is edited as a whole series', async () => {
+  const { fetchImpl, calls } = fakeSkylight({ chores: [chore('42', 'Trash', '2026-11-28', '1'), chore('50', 'Dog', '2026-11-28', '1', { recurring: true })] });
+  const { results } = await pushSkylightChanges(LOGIN, [
+    { ref: 'skylight:chore:42:2026-11-28', edit: { title: ' Take out trash ' } },
+    { ref: 'skylight:chore:50-2026-11-28:2026-11-28', edit: { title: 'Feed the dog', description: 'Half a scoop\r\n' } },
+    { ref: 'skylight:chore:42:2026-11-28', done: true },
+  ], fetchImpl);
+  assert.deepEqual(results.map((r) => r.ok), [true, true, true]);
+  assert.deepEqual(puts(calls), [
+    ['/api/frames/7/chores/42', { summary: 'Take out trash' }],
+    ['/api/frames/7/chores/50', { summary: 'Feed the dog', description: 'Half a scoop', apply_to: 'all' }],
+    ['/api/frames/7/chores/42/completions', { status: 'complete', instance_date: '2026-11-28' }],
+  ]);
+  assert.equal(calls.filter((c) => c.path === '/api/frames/7/chores').length, 1, 'chores looked up once');
+});
+
+test('pushSkylightChanges: edit refusals each get their own answer', async () => {
+  const { fetchImpl, calls } = fakeSkylight({ chores: [chore('1', 'A', '2026-11-28', '1'), chore('2', 'B', '2026-11-28', '1')], editStatus: (id) => ({ 1: 404, 2: 500 })[id] });
+  const { results } = await pushSkylightChanges(LOGIN, [
+    { ref: 'skylight:chore:1:2026-11-28', edit: { title: 'x' } },
+    { ref: 'skylight:chore:2:2026-11-28', edit: { title: 'y' } },
+    { ref: 'skylight:chore:9:2026-11-28', edit: { title: 'z' } },   // not in Skylight
+    { ref: 'skylight:chore:1:2026-11-28', edit: { title: '  ' } },  // empty name
+  ], fetchImpl);
+  assert.deepEqual(results.map((r) => [r.ok, r.retry]), [[false, false], [false, true], [false, false], [false, false]]);
+  assert.match(results[2].error, /Couldn't find that chore/);
+  assert.match(results[3].error, /needs a name/);
+  assert.equal(puts(calls).length, 2, 'nothing sent for the missing chore or the empty name');
+});
+
+test('queueEdit: name and note edits fold together; check-offs for the same chore are kept separately', () => {
+  let q = queueChange([], 'r1', true, 'a');
+  q = queueEdit(q, 'r1', { title: 'One' }, 'b');
+  q = queueEdit(q, 'r1', { description: 'Note' }, 'c');
+  q = queueEdit(q, 'r1', { title: 'Two' }, 'd');
+  q = queueChange(q, 'r1', false, 'e');
+  assert.deepEqual(q, [{ id: 'd', ref: 'r1', edit: { title: 'Two', description: 'Note' } }, { id: 'e', ref: 'r1', done: false }]);
+  assert.deepEqual(q.map(wireChange), [{ ref: 'r1', edit: { title: 'Two', description: 'Note' } }, { ref: 'r1', done: false }]);
+});
+
+test('splitSkylightNote / joinSkylightNote: the From Skylight line stays in DayTask, the rest is the chore note', () => {
   const H = 'From Skylight (Derrick\'s chore)';
-  const t = (id, note, extra = {}) => skyTask(id, `skylight:chore:${id}:none`, { note, ...extra });
+  assert.deepEqual(splitSkylightNote(`${H}\n\nCurb\nRecycling`), { header: H, description: 'Curb\nRecycling' });
+  assert.deepEqual(splitSkylightNote(H), { header: H, description: '' });
+  assert.deepEqual(splitSkylightNote(' My own note '), { header: null, description: 'My own note' });
+  assert.equal(joinSkylightNote(H, 'Curb'), `${H}\n\nCurb`);
+  assert.equal(joinSkylightNote(H, ''), H);
+  assert.equal(joinSkylightNote(null, 'Curb'), 'Curb');
+});
+
+test('planSkylightSync: Skylight changes come in, DayTask edits that never reached Skylight go out, waiting edits win', () => {
+  const H = 'From Skylight (Derrick\'s chore)';
+  const t = (id, title, note, extra = {}) => skyTask(id, `skylight:chore:${id}:none`, { title, note, ...extra });
   const tasks = [
-    t('old', H),                                   // imported before notes came across: filled in
-    t('same', `${H}\n\nCurb`),                     // written by DayTask, unchanged in Skylight: nothing to do
-    t('changed', `${H}\n\nOld text`),              // written by DayTask, changed in Skylight: updated
-    t('cleared', `${H}\n\nGone`),                  // note removed in Skylight: back to just the line
-    t('mine', `${H}\n\nCurb, and my own words`),   // you edited it: left alone
-    t('mine2', 'My own note'),                     // you replaced it: left alone
-    t('done', H, { completedAt: '2026-11-28T09:00:00Z' }), // checked off: left alone
-    t('notasked', H),                              // Skylight didn't say: left alone
+    t('same', 'Trash', `${H}\n\nCurb`),        // in step: nothing to change (fingerprints recorded)
+    t('sky', 'Trash', `${H}\n\nCurb`),         // changed in Skylight since last agreed: take theirs
+    t('old', 'Dog', H),                         // imported before notes came across: fill in
+    t('mine', 'Mow the lawn!', `${H}\n\nFront yard. Borrow edger`), // edited in DayTask, never sent: send
+    t('wait', 'Rake', H),                       // edit waiting to go: left alone
+    t('done', 'Old', H, { completedAt: '2026-11-28T09:00:00Z' }),
+    t('gone', 'Gone', H),                       // Skylight said nothing about it
   ];
-  const notes = { 'skylight:chore:old:none': 'Curb', 'skylight:chore:same:none': 'Curb', 'skylight:chore:changed:none': 'New text',
-    'skylight:chore:cleared:none': '', 'skylight:chore:mine:none': 'Curb', 'skylight:chore:mine2:none': 'Curb', 'skylight:chore:done:none': 'Curb' };
-  const written = new Set([noteFingerprint('same', `${H}\n\nCurb`), noteFingerprint('changed', `${H}\n\nOld text`), noteFingerprint('cleared', `${H}\n\nGone`)]);
-  const got = skylightNoteUpdates(tasks, notes, written);
-  assert.deepEqual(got.map((u) => [u.id, u.note]), [['old', `${H}\n\nCurb`], ['changed', `${H}\n\nNew text`], ['cleared', H]]);
-  assert.equal(got[1].fingerprint, noteFingerprint('changed', `${H}\n\nNew text`));
-  assert.deepEqual(noteFingerprintsToCheck(tasks, notes).length, 4, 'looks up only notes with more than the From Skylight line');
+  const remote = {
+    titles: { 'skylight:chore:same:none': 'Trash', 'skylight:chore:sky:none': 'Take out trash', 'skylight:chore:old:none': 'Dog',
+      'skylight:chore:mine:none': 'Mow lawn', 'skylight:chore:wait:none': 'Rake leaves', 'skylight:chore:done:none': 'New' },
+    notes: { 'skylight:chore:same:none': 'Curb', 'skylight:chore:sky:none': 'Curb and recycling', 'skylight:chore:old:none': 'One scoop',
+      'skylight:chore:mine:none': 'Front yard', 'skylight:chore:wait:none': 'x' },
+  };
+  const written = new Set([titleFingerprint('sky', 'Trash'), noteFingerprint('sky', `${H}\n\nCurb`), titleFingerprint('same', 'Trash')]);
+  const plan = planSkylightSync(tasks, remote, written, ['skylight:chore:wait:none']);
+  assert.deepEqual(plan.patches, [
+    { id: 'sky', patch: { title: 'Take out trash', note: `${H}\n\nCurb and recycling` } },
+    { id: 'old', patch: { note: `${H}\n\nOne scoop` } },
+  ]);
+  assert.deepEqual(plan.pushes, [{ ref: 'skylight:chore:mine:none', edit: { title: 'Mow the lawn!', description: 'Front yard. Borrow edger' } }]);
+  const logged = new Set(plan.log.map((l) => l.fingerprint));
+  for (const fp of [noteFingerprint('same', `${H}\n\nCurb`), titleFingerprint('sky', 'Take out trash'), noteFingerprint('sky', `${H}\n\nCurb and recycling`),
+    titleFingerprint('old', 'Dog'), noteFingerprint('old', `${H}\n\nOne scoop`), titleFingerprint('mine', 'Mow the lawn!')]) assert.ok(logged.has(fp), fp);
+  assert.ok(!logged.has(titleFingerprint('same', 'Trash')), 'already recorded: not logged again');
+  assert.equal(syncFingerprintsToCheck(tasks).length, 12, 'name and note fingerprints of the open Skylight tasks');
+});
+
+test('pusher: edits go out with check-offs in one send, in order', async () => {
+  const sent = [];
+  const t = testPusher({ send: async (changes) => { sent.push(changes); return { results: changes.map((c) => ({ ref: c.ref, ok: true })) }; } });
+  t.p.change('r1', true);
+  t.p.edit('r1', { title: 'New name' });
+  assert.deepEqual(t.p.pendingRefs('edit'), ['r1']);
+  assert.deepEqual(t.p.pendingRefs('done'), ['r1']);
+  await t.tick();
+  assert.deepEqual(sent, [[{ ref: 'r1', done: true }, { ref: 'r1', edit: { title: 'New name' } }]]);
+  assert.equal(t.p.size(), 0);
 });

@@ -67,6 +67,20 @@ export function pickNotes(chores, refs) {
   return out;
 }
 
+const choreTitle = (a = {}) => String(a.summary ?? a.title ?? a.label ?? '').trim();
+
+/** Of the references asked about, each chore's current name (so DayTask can keep its copy up to date). */
+export function pickTitles(chores, refs) {
+  const asked = new Set(refs || []);
+  const out = {};
+  for (const c of chores || []) {
+    const ref = choreRef(c);
+    const title = choreTitle(c.attributes);
+    if (asked.has(ref) && title) out[ref] = title;
+  }
+  return out;
+}
+
 /** Of the references asked about, the chores Skylight shows as checked off. Pure, so it's unit-tested. */
 export function pickDoneRefs(chores, refs) {
   const asked = new Set(refs || []);
@@ -92,7 +106,7 @@ export function pickChores(chores, personIds, personNames, today) {
     const a = c.attributes || {};
     const who = choreCategoryIds(c).find((id) => wanted.has(id));
     if (!who || isDone(a)) continue;
-    const title = String(a.summary ?? a.title ?? a.label ?? '').trim();
+    const title = choreTitle(a);
     if (!title) continue;
     const due = ymd(a.start ?? a.date ?? a.due_date);
     const repeating = isRepeating(a);
@@ -358,7 +372,7 @@ async function loadChores(get, fid, today) {
  *   people: profile names on Skylight's chore chart (e.g. ["Derrick"]); lists: Skylight list names to include;
  *   frame: which Skylight calendar, by name or id, if the account has more than one;
  *   check: chore references of open DayTask tasks; the ones checked off in Skylight come back in `done`,
- *          and each one's current note in `notes` ({ ref: note }).
+ *          and each one's current note in `notes` ({ ref: note }) and name in `titles` ({ ref: name }).
  * @param {typeof fetch} fetchImpl
  */
 export async function fetchSkylightItems(opts, fetchImpl) {
@@ -388,11 +402,13 @@ export async function fetchSkylightItems(opts, fetchImpl) {
   let items = [];
   let done = [];
   let notes = {};
+  let titles = {};
   if (Object.keys(personNames).length || check.length) {
     const chores = await loadChores(get, fid, today);
     if (Object.keys(personNames).length) items = pickChores(chores, Object.keys(personNames), personNames, today);
     done = pickDoneRefs(chores, check);
     notes = pickNotes(chores, check);
+    titles = pickTitles(chores, check);
   }
 
   // 5. Named lists.
@@ -411,19 +427,25 @@ export async function fetchSkylightItems(opts, fetchImpl) {
     }
   }
 
-  return { items, done, notes, people: Object.values(personNames), lists: listsFound, warnings };
+  return { items, done, notes, titles, people: Object.values(personNames), lists: listsFound, warnings };
 }
 
 /**
- * Checks chores off in Skylight, or back on, for tasks checked or unchecked in DayTask.
+ * Checks chores off in Skylight, or back on, for tasks checked or unchecked in DayTask,
+ * and sends names and notes edited in DayTask.
  * Uses PUT /api/frames/{frame}/chores/{id}/completions with { status: 'complete' | 'pending', instance_date },
  * as community clients (skylight-mcp, skycli) do. instance_date names the one occurrence of a repeating
  * chore, so the rest of the series is left alone.
  *
- * Each change gets its own result, so one that fails doesn't hold up the others:
+ *
+ * Edits use PUT /api/frames/{frame}/chores/{id} with { summary, description } (only what changed), as
+ * skycli and skylight-mcp do. A repeating chore is edited as a whole series (apply_to: 'all'): editing
+ * one occurrence can split the series into a new chore (reported by a skylight-mcp fork).
+ *
+ * Each change gets its own result, in the same order, so one that fails doesn't hold up the others:
  *   { ref, ok: true }  or  { ref, ok: false, error, retry }   retry: worth trying again later.
  * @param {{email, password, frame?, token?, apiVersion?, today: string}} opts
- * @param {{ref: string, done: boolean}[]} changes
+ * @param {({ref: string, done: boolean} | {ref: string, edit: {title?: string, description?: string}})[]} changes
  * @param {typeof fetch} fetchImpl
  */
 export async function pushSkylightChanges(opts, changes, fetchImpl) {
@@ -433,9 +455,38 @@ export async function pushSkylightChanges(opts, changes, fetchImpl) {
   let chores = null; // loaded only if a one-time chore's date is refused (see below)
 
   const results = [];
-  for (const { ref, done } of list) {
+  const findChore = async (id) => {
+    chores ??= await loadChores(get, fid, opts.today || new Date().toISOString().slice(0, 10));
+    return chores.find((x) => String(x.id) === id || String(x.id).startsWith(`${id}-`));
+  };
+
+  async function sendEdit(ref, target, edit) {
+    const body = {};
+    if (typeof edit.title === 'string') {
+      if (!edit.title.trim()) return { ref, ok: false, retry: false, error: 'A chore needs a name.' };
+      body.summary = edit.title.trim();
+    }
+    if (typeof edit.description === 'string') body.description = edit.description.replace(/\r\n?/g, '\n').trim();
+    if (!Object.keys(body).length) return { ref, ok: true };
+    try {
+      const c = await findChore(target.id);
+      if (!c) return { ref, ok: false, retry: false, error: 'Couldn\'t find that chore in Skylight to edit it.' };
+      if (isRepeating(c.attributes)) body.apply_to = 'all'; // the whole series, never just one day
+      const r = await put(`/api/frames/${fid}/chores/${encodeURIComponent(target.id)}`, body);
+      if (r.ok) return { ref, ok: true };
+      const why = await said(r);
+      if (r.status === 404) return { ref, ok: false, retry: false, error: `That chore is no longer in Skylight (HTTP 404${why}).` };
+      return { ref, ok: false, retry: r.status >= 500 || r.status === 429, error: `Skylight refused the edit (HTTP ${r.status}${why}).` };
+    } catch (err) {
+      return { ref, ok: false, retry: true, error: err?.message || String(err) };
+    }
+  }
+
+  for (const change of list) {
+    const { ref, done } = change;
     const target = parseChoreRef(ref);
-    if (!target) { results.push({ ref, ok: false, retry: false, error: 'Only Skylight chores can be checked off from DayTask.' }); continue; }
+    if (!target) { results.push({ ref, ok: false, retry: false, error: 'Only Skylight chores can be changed from DayTask.' }); continue; }
+    if (change.edit) { results.push(await sendEdit(ref, target, change.edit)); continue; }
     const path = `/api/frames/${fid}/chores/${encodeURIComponent(target.id)}/completions`;
     const status = done ? 'complete' : 'pending';
     try {
@@ -443,8 +494,7 @@ export async function pushSkylightChanges(opts, changes, fetchImpl) {
       // A one-time chore might not take an occurrence date. Only then is it sent without one:
       // without a date, a repeating chore would be checked off as a whole series.
       if ((r.status === 400 || r.status === 422) && target.date) {
-        chores ??= await loadChores(get, fid, opts.today || target.date);
-        const c = chores.find((x) => String(x.id) === target.id || String(x.id).startsWith(`${target.id}-`));
+        const c = await findChore(target.id);
         if (c && !isRepeating(c.attributes)) r = await put(path, { status });
       }
       if (r.ok) { results.push({ ref, ok: true }); continue; }

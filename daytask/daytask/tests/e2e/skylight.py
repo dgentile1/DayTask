@@ -172,15 +172,21 @@ window.__skyDone = [];
 window.__pushResult = null;
 window.__extraItems = [];
 window.__skyNotes = {};
+window.__skyTitles = {};
 window.__skylightBoth = async (body) => {
   if (body.action === 'push') {
     window.__skylightCalls.push(body);
+    if (!window.__pushResult) for (const c of body.changes) { // Skylight now has the edit
+      if (c.edit?.title !== undefined) window.__skyTitles[c.ref] = c.edit.title;
+      if (c.edit?.description !== undefined) window.__skyNotes[c.ref] = c.edit.description;
+    }
     return { data: { results: body.changes.map((c) => window.__pushResult ? { ref: c.ref, ...window.__pushResult } : { ref: c.ref, ok: true }) }, error: null };
   }
   const r = await window.__skylightOk(body);
   r.data.items = [...r.data.items, ...window.__extraItems];
   r.data.done = (body.check || []).filter((ref) => window.__skyDone.includes(ref));
   r.data.notes = Object.fromEntries((body.check || []).filter((ref) => ref in window.__skyNotes).map((ref) => [ref, window.__skyNotes[ref]]));
+  r.data.titles = Object.fromEntries((body.check || []).filter((ref) => ref in window.__skyTitles).map((ref) => [ref, window.__skyTitles[ref]]));
   return r;
 };
 """
@@ -306,7 +312,7 @@ with sync_playwright() as p:
     # --- check-offs go back to Skylight (chores only), un-checks too, after a short pause
     TRASH = 'skylight:chore:a:2026-11-02'
     pg.evaluate("window.__functions.skylight = window.__skylightBoth; window.__skylightCalls = []")
-    def pushes(): return [c for c in pg.evaluate('window.__skylightCalls') if c.get('action') == 'push']
+    def pushes(): return [c for c in pg.evaluate('window.__skylightCalls') if c and c.get('action') == 'push']
     open_home(pg)
     task_li('Take out trash').locator('[data-act="done"]').click(); pg.wait_for_timeout(1000)
     check(pushes() == [], 'nothing sent straight away (a moment to Undo)')
@@ -331,7 +337,7 @@ with sync_playwright() as p:
     pg.evaluate(f"window.__skyDone = ['{TRASH}']")
     n = len(pushes())
     pull()
-    pulls = [c for c in pg.evaluate('window.__skylightCalls') if c.get('action') != 'push']
+    pulls = [c for c in pg.evaluate('window.__skylightCalls') if c and c.get('action') != 'push']
     check(TRASH in pulls[-1]['check'], f'the pull asks about open Skylight chores: {pulls[-1]}')
     check('skylight:list:9' not in pulls[-1]['check'], 'list items are not asked about')
     check(sky_rows('Take out trash')[0]['completed_at'], 'chore checked off in Skylight is checked off in DayTask')
@@ -367,15 +373,44 @@ with sync_playwright() as p:
     pg.evaluate(f"window.__skyNotes = {{ '{MOW}': 'Front and back yard' }}")
     pull()
     check(sky_rows('Mow lawn')[0]['note'] == H + '\n\nFront and back yard', f"changed in Skylight: updated here: {sky_rows('Mow lawn')[0]['note']!r}")
-    open_home(pg)
-    task_li('Mow lawn').locator('[data-act="expand"]').click(); pg.wait_for_timeout(150)
-    box = task_li('Mow lawn').locator('textarea[data-field="note"]')
-    box.fill(H + '\n\nFront and back yard. Borrow the neighbour\'s edger.'); box.press('Tab'); pg.wait_for_timeout(400)
-    task_li('Mow lawn').locator('[data-act="expand"]').click(); pg.wait_for_timeout(150)
-    pg.evaluate(f"window.__skyNotes = {{ '{MOW}': 'Back yard only' }}")
+    # --- edits in DayTask go to Skylight: the note under the From Skylight line, and the name
+    def edit_field(title, field, value):
+        open_home(pg)
+        task_li(title).locator('[data-act="expand"]').click(); pg.wait_for_timeout(150)
+        el = task_li(title).locator(f'[data-field="{field}"]')
+        el.fill(value); el.press('Tab'); pg.wait_for_timeout(300)
+        li = pg.locator(f'li.task[data-id="{sky_rows(value if field == "title" else title)[0]["id"]}"]')
+        li.locator('[data-act="expand"]').click(); pg.wait_for_timeout(150)
+    n = len(pushes())
+    edit_field('Mow lawn', 'note', H + "\n\nFront and back yard. Borrow the neighbour's edger.")
+    pg.wait_for_timeout(3800)
+    check(pushes()[n:] == [{'action': 'push', 'changes': [{'ref': MOW, 'edit': {'description': "Front and back yard. Borrow the neighbour's edger."}}], 'today': '2026-11-02'}],
+          f'note edit sent to Skylight, without the From Skylight line: {pushes()[n:]}')
+    n = len(pushes())
+    edit_field('Mow lawn', 'title', 'Mow the lawn')
+    pg.wait_for_timeout(3800)
+    check(pushes()[n:] and pushes()[n:][-1]['changes'] == [{'ref': MOW, 'edit': {'title': 'Mow the lawn'}}], f'rename sent to Skylight: {pushes()[n:]}')
     pull()
-    check(sky_rows('Mow lawn')[0]['note'].endswith("Borrow the neighbour's edger."), f"edited in DayTask: Skylight's change leaves it alone: {sky_rows('Mow lawn')[0]['note']!r}")
-    pg.evaluate("window.__extraItems = []; window.__skyNotes = {}; window.__functions.skylight = window.__skylightOk")
+    check(sky_rows('Mow the lawn')[0]['note'].endswith("edger.") and len(pushes()) == n + 1, 'a pull right after: nothing changes, nothing sent back')
+    # --- changed in Skylight afterwards: the latest change wins, name and note come in
+    pg.evaluate(f"window.__skyNotes['{MOW}'] = 'Back yard only'; window.__skyTitles['{MOW}'] = 'Mow back lawn'")
+    pull()
+    r = sky_rows('Mow back lawn')
+    check(len(r) == 1 and r[0]['note'] == H + '\n\nBack yard only', f'name and note changed in Skylight come into DayTask: {r}')
+    check('updated 1 name or note changed in Skylight' in pg.inner_text('body'), 'a message says so')
+    check(len(pushes()) == n + 1, 'and they are not sent back')
+    # --- an edit still waiting to go wins over Skylight
+    open_home(pg)
+    task_li('Mow back lawn').locator('[data-act="expand"]').click(); pg.wait_for_timeout(150)
+    el = task_li('Mow back lawn').locator('[data-field="note"]')
+    el.fill(H + '\n\nWhole yard'); el.press('Tab'); pg.wait_for_timeout(200)
+    task_li('Mow back lawn').locator('[data-act="expand"]').click(); pg.wait_for_timeout(100)
+    pg.evaluate(f"window.__skyNotes['{MOW}'] = 'Skip this week'")
+    pull()  # within the 3-second pause: the edit hasn't gone yet
+    check(sky_rows('Mow back lawn')[0]['note'] == H + '\n\nWhole yard', f"waiting DayTask edit wins: {sky_rows('Mow back lawn')[0]['note']!r}")
+    pg.wait_for_timeout(3800)
+    check(pg.evaluate(f"window.__skyNotes['{MOW}']") == 'Whole yard', 'then it reaches Skylight')
+    pg.evaluate("window.__extraItems = []; window.__skyNotes = {}; window.__skyTitles = {}; window.__functions.skylight = window.__skylightOk")
 
     # --- a failing automatic pull on open shows the red box without being asked
     bad = new_page('skylight-bad', "window.__functions.skylight = window.__skylightFail(401, { error: 'Skylight rejected the email or password.' });")

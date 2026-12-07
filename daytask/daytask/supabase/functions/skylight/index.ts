@@ -1,5 +1,6 @@
 // Supabase Edge Function: pulls your unfinished Skylight chores (and named lists) for DayTask,
-// and checks chores off (or back on) in Skylight when you check their tasks in DayTask.
+// checks chores off (or back on) in Skylight when you check their tasks in DayTask, and sends
+// names and notes edited in DayTask.
 //
 // Why a server function: browsers block web pages from calling Skylight's servers directly,
 // and this keeps your Skylight password out of the app. It's stored as a Supabase secret.
@@ -12,9 +13,9 @@
 //   SKYLIGHT_API_VERSION               optional: overrides the Skylight-Api-Version header
 //
 // Pull:  { people: string[], lists: string[], today: "YYYY-MM-DD", check?: string[] }
-//        -> { items, done, notes, people, lists, warnings }
-//           (done: the `check` refs checked off in Skylight; notes: { ref: chore's note } for them)
-// Push:  { action: "push", changes: [{ ref, done }], today }
+//        -> { items, done, notes, titles, people, lists, warnings }
+//           (done: the `check` refs checked off in Skylight; notes / titles: { ref: note or name } for them)
+// Push:  { action: "push", changes: [{ ref, done } or { ref, edit: { title?, description? } }], today }
 //        -> { results: [{ ref, ok, error?, retry? }] }
 // Either can answer { error } instead.
 import { createClient } from 'jsr:@supabase/supabase-js@2';
@@ -44,7 +45,7 @@ Deno.serve(async (req) => {
   if (!user) return reply(401, { error: 'Sign in to DayTask first.' });
   if (!allowed.includes((user.email || '').toLowerCase())) return reply(403, { error: 'This DayTask account may not use the Skylight import.' });
 
-  let body: { action?: string; people?: string[]; lists?: string[]; today?: string; check?: string[]; changes?: { ref: string; done: boolean }[] };
+  let body: { action?: string; people?: string[]; lists?: string[]; today?: string; check?: string[]; changes?: { ref: string; done?: boolean; edit?: { title?: string; description?: string } }[] };
   try { body = await req.json(); } catch { return reply(400, { error: 'Request body must be JSON.' }); }
 
   const login = {
@@ -58,7 +59,12 @@ Deno.serve(async (req) => {
   try {
     if (body.action === 'push') {
       const changes = (Array.isArray(body.changes) ? body.changes : [])
-        .map((c) => ({ ref: String(c?.ref || ''), done: !!c?.done }));
+        .map((c) => (c?.edit && typeof c.edit === 'object'
+          ? { ref: String(c.ref || ''), edit: {
+              ...(typeof c.edit.title === 'string' ? { title: c.edit.title } : {}),
+              ...(typeof c.edit.description === 'string' ? { description: c.edit.description } : {}),
+            } }
+          : { ref: String(c?.ref || ''), done: !!c?.done }));
       return reply(200, await pushSkylightChanges(login, changes, fetch));
     }
     const result = await fetchSkylightItems({

@@ -1,5 +1,5 @@
-// Sends check-offs of Skylight chores back to Skylight (and un-checks), and decides which
-// open tasks were checked off in Skylight itself.
+// Sends check-offs of Skylight chores back to Skylight (and un-checks), and name and note edits,
+// and decides which open tasks were checked off in Skylight itself.
 //
 // Changes wait in their own small queue on the device, not in the main outbox: Skylight can be
 // slow or refuse a change, and that must never hold up saving your tasks. The queue survives
@@ -18,23 +18,34 @@ export function skylightChoreRef(task) {
   return ref.startsWith('skylight:chore:') ? ref : null;
 }
 
-/** Adds a change, replacing any unsent change for the same chore: only the latest state matters. */
+const isEdit = (c) => !!c.edit;
+
+/** Adds a check-off (or un-check), replacing any unsent one for the same chore: only the latest state matters. */
 export function queueChange(queue, ref, done, id) {
-  return [...queue.filter((c) => c.ref !== ref), { id, ref, done: !!done }];
+  return [...queue.filter((c) => c.ref !== ref || isEdit(c)), { id, ref, done: !!done }];
 }
+
+/** Adds a name and/or note edit, folded into any unsent edit for the same chore (latest of each wins). */
+export function queueEdit(queue, ref, edit, id) {
+  const prev = queue.find((c) => c.ref === ref && isEdit(c));
+  return [...queue.filter((c) => c !== prev), { id, ref, edit: { ...(prev?.edit || {}), ...edit } }];
+}
+
+/** What goes to the server for a queued change. */
+export const wireChange = (c) => (isEdit(c) ? { ref: c.ref, edit: c.edit } : { ref: c.ref, done: c.done });
 
 /**
  * The queue after a send. A change is removed when it went through or was refused for good;
  * kept when it's worth trying again. A change queued again while sending (new id) is kept.
+ * Results come back in the order the changes were sent.
  * Returns { queue, failed: [{ change, error }] (refused for good), retry: bool }.
  */
 export function afterSend(queue, sent, results) {
-  const byRef = new Map((results || []).map((r) => [r.ref, r]));
   const failed = [];
   let retry = false;
   const drop = new Set();
-  for (const c of sent) {
-    const r = byRef.get(c.ref);
+  for (const [i, c] of sent.entries()) {
+    const r = results?.[i]?.ref === c.ref ? results[i] : null;
     if (r?.ok) drop.add(c.id);
     else if (r && r.retry === false) { drop.add(c.id); failed.push({ change: c, error: r.error || 'Skylight refused.' }); }
     else retry = true; // no answer for it, or worth retrying
@@ -82,7 +93,7 @@ export function createSkylightPusher(deps) {
     const sent = queue.map((c) => ({ ...c }));
     let res;
     try {
-      res = await deps.send(sent.map(({ ref, done }) => ({ ref, done })));
+      res = await deps.send(sent.map(wireChange));
     } catch (err) {
       // The whole request failed (offline, Skylight sign-in refused...): keep everything for later.
       deps.onError?.(err?.message || String(err));
@@ -112,8 +123,15 @@ export function createSkylightPusher(deps) {
       save();
       later(DEBOUNCE_MS);
     },
+    /** Queue a name and/or note edit ({ title?, description? }), sent after a short pause. */
+    edit(ref, fields) {
+      queue = queueEdit(queue, ref, fields, newId());
+      save();
+      later(DEBOUNCE_MS);
+    },
     flush,
-    pendingRefs: () => queue.map((c) => c.ref),
+    /** Chores with a change waiting: 'done' (check-offs), 'edit' (names and notes), or either. */
+    pendingRefs: (kind) => queue.filter((c) => !kind || (kind === 'edit') === isEdit(c)).map((c) => c.ref),
     size: () => queue.length,
   };
 }

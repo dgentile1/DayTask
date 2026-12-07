@@ -31,8 +31,9 @@ export async function runSkylightImport(items, deps) {
       sourceRef: item.ref,
     });
     await deps.logImport(item.ref, task.id);
-    // Remember the note as DayTask wrote it, so a later change in Skylight can update it (see skylightNoteUpdates).
+    // Remember the name and note as DayTask wrote them, so a later change in Skylight can update them (see planSkylightSync).
     if (cleanNote(item.description)) await deps.logImport(noteFingerprint(task.id, task.note ?? skylightNote(item)), task.id);
+    if (item.kind === 'chore') await deps.logImport(titleFingerprint(task.id, task.title ?? String(item.title).trim()), task.id);
     seen.add(item.ref);
     added.push(task);
   }
@@ -84,34 +85,77 @@ const withSkylightNote = (header, description) => (cleanNote(description) ? `${h
  */
 export const noteFingerprint = (taskId, note) => `skylight-note:${taskId}:${skylightTaskId('note', String(note ?? ''))}`;
 
-/**
- * Notes to update on open Skylight chores after their notes changed in Skylight (or to fill in on
- * ones imported before notes came across). Only notes you haven't edited: the note is just the
- * "From Skylight (...)" line (imported before notes came across), or matches what DayTask last
- * wrote (its fingerprint is in `written`). Pure, so it's unit-tested.
- * @param {object[]} tasks
- * @param {Record<string, string>} notesByRef  { ref: chore's current note in Skylight }
- * @param {Set<string>} written  note fingerprints from the import log
- * @returns {{ id: string, note: string, fingerprint: string }[]}
- */
-export function skylightNoteUpdates(tasks, notesByRef, written) {
-  const out = [];
-  for (const t of tasks || []) {
-    if (t.source !== 'skylight' || t.completedAt || !notesByRef || !(t.sourceRef in notesByRef)) continue;
-    const note = String(t.note ?? '');
-    const header = note.split('\n')[0];
-    if (!header.startsWith('From Skylight (')) continue; // not a note DayTask wrote
-    const untouched = note === header || written.has(noteFingerprint(t.id, note));
-    if (!untouched) continue;
-    const next = withSkylightNote(header, notesByRef[t.sourceRef]);
-    if (next !== note) out.push({ id: t.id, note: next, fingerprint: noteFingerprint(t.id, next) });
-  }
-  return out;
+/** Import-log entry meaning "this task's name is what Skylight and DayTask last agreed on". */
+export const titleFingerprint = (taskId, title) => `skylight-title:${taskId}:${skylightTaskId('title', String(title ?? ''))}`;
+
+const HEADER = 'From Skylight (';
+
+/** A task note split into DayTask's "From Skylight (...)" line (or null) and the chore's note under it. */
+export function splitSkylightNote(note) {
+  const text = String(note ?? '');
+  const first = text.split('\n')[0];
+  if (!first.startsWith(HEADER)) return { header: null, description: cleanNote(text) };
+  return { header: first, description: cleanNote(text.slice(first.length)) };
 }
 
-/** The note fingerprints worth looking up for these tasks (see skylightNoteUpdates). */
-export function noteFingerprintsToCheck(tasks, notesByRef) {
-  return (tasks || [])
-    .filter((t) => t.source === 'skylight' && !t.completedAt && notesByRef && t.sourceRef in notesByRef && String(t.note ?? '').includes('\n'))
-    .map((t) => noteFingerprint(t.id, t.note));
+/** The task note for a chore note, keeping the task's "From Skylight (...)" line if it has one. */
+export const joinSkylightNote = (header, description) => (header ? withSkylightNote(header, description) : cleanNote(description));
+
+/** The import-log entries to look up before planSkylightSync. */
+export function syncFingerprintsToCheck(tasks) {
+  return (tasks || []).filter((t) => t.source === 'skylight' && !t.completedAt)
+    .flatMap((t) => [titleFingerprint(t.id, t.title), noteFingerprint(t.id, t.note)]);
+}
+
+/**
+ * Keeps names and notes of open Skylight chores the same in DayTask and Skylight after a pull.
+ * For each name and note that differs:
+ *  - DayTask's copy is what both last agreed on (its fingerprint is in `written`, or the note is just
+ *    the "From Skylight" line): it changed in Skylight, so DayTask takes Skylight's.
+ *  - Otherwise it was edited in DayTask and not sent (edited before edits went to Skylight): it's sent.
+ * Chores with an edit still waiting to go to Skylight are skipped (DayTask's newer change wins).
+ * Pure, so it's unit-tested.
+ * @param {object[]} tasks
+ * @param {{titles?: Record<string, string>, notes?: Record<string, string>}} remote  what Skylight has now
+ * @param {Set<string>} written  fingerprints from the import log
+ * @param {string[]} pendingEdits  refs with an unsent edit
+ * @returns {{ patches: {id, patch}[], pushes: {ref, edit}[], log: {fingerprint, id}[] }}
+ */
+export function planSkylightSync(tasks, remote, written, pendingEdits = []) {
+  const titles = remote?.titles || {};
+  const notes = remote?.notes || {};
+  const pending = new Set(pendingEdits);
+  const out = { patches: [], pushes: [], log: [] };
+  for (const t of tasks || []) {
+    const ref = t.sourceRef;
+    if (t.source !== 'skylight' || t.completedAt || !String(ref || '').startsWith('skylight:chore:') || pending.has(ref)) continue;
+    const patch = {};
+    const edit = {};
+    const agreed = (fp) => { if (!written.has(fp)) out.log.push({ fingerprint: fp, id: t.id }); };
+
+    if (ref in titles && titles[ref]) {
+      const mine = String(t.title ?? '');
+      const theirs = titles[ref];
+      const fp = titleFingerprint(t.id, mine);
+      if (mine === theirs) agreed(fp);
+      else if (written.has(fp)) { patch.title = theirs; agreed(titleFingerprint(t.id, theirs)); }
+      else { edit.title = mine; agreed(fp); }
+    }
+
+    if (ref in notes) {
+      const note = String(t.note ?? '');
+      const { header, description } = splitSkylightNote(note);
+      const theirs = cleanNote(notes[ref]);
+      const fp = noteFingerprint(t.id, note);
+      if (description === theirs) { if (description) agreed(fp); }
+      else if (note === header || written.has(fp)) {
+        patch.note = joinSkylightNote(header, theirs);
+        if (theirs) agreed(noteFingerprint(t.id, patch.note));
+      } else { edit.description = description; agreed(fp); }
+    }
+
+    if (Object.keys(patch).length) out.patches.push({ id: t.id, patch });
+    if (Object.keys(edit).length) out.pushes.push({ ref, edit });
+  }
+  return out;
 }
