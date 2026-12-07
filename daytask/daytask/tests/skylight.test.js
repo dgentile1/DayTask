@@ -3,8 +3,8 @@
 // be checked against the real service while building (see README "Skylight").
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchSkylightItems, pickChores, pickListItems, parseLoginForm, pageMessage, parseChoreRef, pickDoneRefs, pushSkylightChanges, pickNotes, pickTitles, choreNote } from '../supabase/functions/skylight/skylight.js';
-import { skylightChoreRef, queueChange, queueEdit, wireChange, afterSend, tasksDoneInSkylight, createSkylightPusher } from '../web/js/integrations/skylight/push.js';
+import { fetchSkylightItems, pickChores, pickListItems, parseLoginForm, pageMessage, parseChoreRef, pickDoneRefs, pushSkylightChanges, pickNotes, pickTitles, pickOpenRefs, choreNote } from '../supabase/functions/skylight/skylight.js';
+import { skylightChoreRef, queueChange, queueEdit, wireChange, afterSend, tasksDoneInSkylight, tasksReopenedInSkylight, doneFingerprint, createSkylightPusher } from '../web/js/integrations/skylight/push.js';
 import { runSkylightImport, skylightNote, noteFingerprint, titleFingerprint, planSkylightSync, splitSkylightNote, joinSkylightNote, syncFingerprintsToCheck } from '../web/js/integrations/skylight/importer.js';
 import { normalizeSettings } from '../web/js/core/schedule.js';
 
@@ -581,4 +581,41 @@ test('pusher: edits go out with check-offs in one send, in order', async () => {
   await t.tick();
   assert.deepEqual(sent, [[{ ref: 'r1', done: true }, { ref: 'r1', edit: { title: 'New name' } }]]);
   assert.equal(t.p.size(), 0);
+});
+
+// ---------------------------------------------------------------- un-checked in Skylight
+
+test('pickOpenRefs: chores Skylight has and shows as not checked off; missing ones are not "open"', () => {
+  const chores = [chore('a', 'Trash', '2026-11-28', '1'), chore('b', 'Dog', '2026-11-28', '1', { status: 'complete' })];
+  assert.deepEqual(pickOpenRefs(chores, ['skylight:chore:a:2026-11-28', 'skylight:chore:b:2026-11-28', 'skylight:chore:z:2026-11-28']), ['skylight:chore:a:2026-11-28']);
+});
+
+test('tasksReopenedInSkylight: only check-offs that were in Skylight too, and none still waiting to go', () => {
+  const at = '2026-11-28T10:00:00Z';
+  const tasks = [
+    skyTask('synced', 'skylight:chore:1:none', { completedAt: at }),   // reached Skylight: reopened
+    skyTask('legacy', 'skylight:chore:2:none', { completedAt: at }),   // checked off before check-offs went to Skylight: left alone
+    skyTask('waiting', 'skylight:chore:3:none', { completedAt: at }),  // check-off still waiting to go: left alone
+    skyTask('again', 'skylight:chore:4:none', { completedAt: '2026-11-29T08:00:00Z' }), // checked off again since: left alone
+    skyTask('open', 'skylight:chore:5:none'),                           // not checked off
+  ];
+  const written = new Set([doneFingerprint('synced', at), doneFingerprint('waiting', at), doneFingerprint('again', at), doneFingerprint('open', at)]);
+  const refs = tasks.map((t) => t.sourceRef);
+  assert.deepEqual(tasksReopenedInSkylight(tasks, refs, written, ['skylight:chore:3:none']).map((t) => t.id), ['synced']);
+});
+
+test('pusher: tells which changes reached Skylight', async () => {
+  const delivered = [];
+  let saved = [];
+  const timers = [];
+  const p = createSkylightPusher({
+    load: () => saved, save: (q) => { saved = q; },
+    send: async (changes) => ({ results: changes.map((c) => (c.ref === 'bad' ? { ref: c.ref, ok: false, retry: false, error: 'x' } : { ref: c.ref, ok: true })) }),
+    onDelivered: (c) => delivered.push(c), onError: () => {},
+    setTimer: (fn) => { timers.push(fn); return fn; }, clearTimer: () => {},
+  });
+  p.change('r1', true);
+  p.change('bad', true);
+  await p.flush();
+  assert.deepEqual(delivered.map((c) => [c.ref, c.done]), [['r1', true]]);
 });

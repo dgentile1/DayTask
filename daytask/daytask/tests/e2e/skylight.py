@@ -16,6 +16,8 @@ def matches(row, f):
     for flt in f:
         if flt[0] == 'eq' and str(row.get(flt[1])) != str(flt[2]): return False
         if flt[0] == 'in' and row.get(flt[1]) not in flt[2]: return False
+        if flt[0] == 'gte' and (row.get(flt[1]) is None or str(row.get(flt[1])) < str(flt[2])): return False
+        if flt[0] == 'not' and flt[2] == 'is' and row.get(flt[1]) is None: return False
         if flt[0] == 'or':  # PostgREST "a.op.v,b.op.v": any clause matching is enough
             def clause(c):
                 col, op, val = c.split('.', 2)
@@ -185,6 +187,7 @@ window.__skylightBoth = async (body) => {
   const r = await window.__skylightOk(body);
   r.data.items = [...r.data.items, ...window.__extraItems];
   r.data.done = (body.check || []).filter((ref) => window.__skyDone.includes(ref));
+  r.data.open = (body.check || []).filter((ref) => (window.__skyOpen || []).includes(ref));
   r.data.notes = Object.fromEntries((body.check || []).filter((ref) => ref in window.__skyNotes).map((ref) => [ref, window.__skyNotes[ref]]));
   r.data.titles = Object.fromEntries((body.check || []).filter((ref) => ref in window.__skyTitles).map((ref) => [ref, window.__skyTitles[ref]]));
   return r;
@@ -344,6 +347,28 @@ with sync_playwright() as p:
     check('checked off 1 done in Skylight' in pg.inner_text('body'), 'a message says so')
     pg.wait_for_timeout(3500)
     check(len(pushes()) == n, 'and it is not sent back to Skylight')
+    # --- un-checked in Skylight: the next pull reopens it (its check-off had come from Skylight)
+    pg.evaluate(f"window.__skyDone = []; window.__skyOpen = ['{TRASH}']")
+    n = len(pushes())
+    pull()
+    pulls = [c for c in pg.evaluate('window.__skylightCalls') if c and c.get('action') != 'push']
+    check(TRASH in pulls[-1]['check'], f'the pull also asks about checked-off Skylight chores: {pulls[-1]["check"]}')
+    check(not sky_rows('Take out trash')[0]['completed_at'], 'chore un-checked in Skylight is reopened in DayTask')
+    check('reopened 1 un-checked in Skylight' in pg.inner_text('body'), 'a message says so')
+    pg.wait_for_timeout(3500)
+    check(len(pushes()) == n, 'and it is not sent back to Skylight')
+    # a check-off that went to Skylight from DayTask can be undone there too
+    open_home(pg)
+    task_li('Take out trash').locator('[data-act="done"]').click(); pg.wait_for_timeout(3800)
+    check(pushes()[-1]['changes'] == [{'ref': TRASH, 'done': True}], 'checked off here, sent to Skylight')
+    pull()
+    check(not sky_rows('Take out trash')[0]['completed_at'], 'un-checked in Skylight afterwards: reopened here')
+    # a chore checked off in DayTask whose check-off never reached Skylight is left alone
+    plumber_done = sky_rows('Call plumber')[0]['completed_at']
+    pg.evaluate("window.__skyOpen = ['skylight:list:9']")
+    pull()
+    check(sky_rows('Call plumber')[0]['completed_at'] == plumber_done, 'list items are never reopened')
+    pg.evaluate("window.__skyOpen = []")
     # --- a check-off Skylight refuses: red box naming the task
     pg.evaluate("window.__skyDone = []")
     open_home(pg)

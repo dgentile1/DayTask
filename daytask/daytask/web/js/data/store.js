@@ -57,6 +57,12 @@ export async function loadTasks(today) {
     .order('sort_key', { ascending: true }));
   return rows.map(fromRow);
 }
+/** Skylight tasks checked off on or after `since` (YYYY-MM-DD), so a chore un-checked in Skylight can reopen its task. */
+export async function loadDoneSkylightTasks(since) {
+  const rows = check(await sb.from('tasks').select(COLS)
+    .eq('source', 'skylight').not('completed_at', 'is', null).gte('completed_on', since));
+  return rows.map(fromRow);
+}
 export async function insertTask(task) {
   return fromRow(check(await sb.from('tasks').insert(toRow(task)).select(COLS).single()));
 }

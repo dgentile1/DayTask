@@ -17,6 +17,8 @@
         delete() { this.p.action = 'delete'; return this; }
         eq(c, v) { this.p.f.push(['eq', c, v]); return this; }
         in(c, v) { this.p.f.push(['in', c, v]); return this; }
+        gte(c, v) { this.p.f.push(['gte', c, v]); return this; }
+        not(c, op, v) { this.p.f.push(['not', c, op, v]); return this; }
         or(e) { this.p.f.push(['or', e]); return this; }
         order() { return this; }
         limit(n) { this.p.limit = n; return this; }

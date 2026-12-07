@@ -13,8 +13,8 @@
 //   SKYLIGHT_API_VERSION               optional: overrides the Skylight-Api-Version header
 //
 // Pull:  { people: string[], lists: string[], today: "YYYY-MM-DD", check?: string[] }
-//        -> { items, done, notes, titles, people, lists, warnings }
-//           (done: the `check` refs checked off in Skylight; notes / titles: { ref: note or name } for them)
+//        -> { items, done, open, notes, titles, people, lists, warnings }
+//           (done / open: the `check` refs checked off / not checked off in Skylight; notes / titles: { ref: note or name })
 // Push:  { action: "push", changes: [{ ref, done } or { ref, edit: { title?, description? } }], today }
 //        -> { results: [{ ref, ok, error?, retry? }] }
 // Either can answer { error } instead.

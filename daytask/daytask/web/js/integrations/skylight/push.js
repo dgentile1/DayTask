@@ -38,19 +38,40 @@ export const wireChange = (c) => (isEdit(c) ? { ref: c.ref, edit: c.edit } : { r
  * The queue after a send. A change is removed when it went through or was refused for good;
  * kept when it's worth trying again. A change queued again while sending (new id) is kept.
  * Results come back in the order the changes were sent.
- * Returns { queue, failed: [{ change, error }] (refused for good), retry: bool }.
+ * Returns { queue, failed: [{ change, error }] (refused for good), delivered: changes that went through, retry: bool }.
  */
 export function afterSend(queue, sent, results) {
   const failed = [];
+  const delivered = [];
   let retry = false;
   const drop = new Set();
   for (const [i, c] of sent.entries()) {
     const r = results?.[i]?.ref === c.ref ? results[i] : null;
-    if (r?.ok) drop.add(c.id);
+    if (r?.ok) { drop.add(c.id); delivered.push(c); }
     else if (r && r.retry === false) { drop.add(c.id); failed.push({ change: c, error: r.error || 'Skylight refused.' }); }
     else retry = true; // no answer for it, or worth retrying
   }
-  return { queue: queue.filter((c) => !drop.has(c.id)), failed, retry };
+  return { queue: queue.filter((c) => !drop.has(c.id)), failed, delivered, retry };
+}
+
+/**
+ * Import-log entry meaning "this check-off is in Skylight too" (it reached Skylight, or came from it).
+ * Only those can be reopened by un-checking in Skylight: chores checked off in DayTask before check-offs
+ * went to Skylight are still open there, and must not all come back.
+ */
+export const doneFingerprint = (taskId, completedAt) => `skylight-done:${taskId}:${completedAt}`;
+
+/**
+ * Checked-off tasks whose chores were un-checked in Skylight: the chore is open there now, the check-off
+ * had been in Skylight too (its fingerprint is in `written`), and no check-off change is still waiting to go.
+ */
+export function tasksReopenedInSkylight(tasks, openRefs, written, pendingRefs = []) {
+  const open = new Set(openRefs || []);
+  const pending = new Set(pendingRefs);
+  return (tasks || []).filter((t) => {
+    const ref = skylightChoreRef(t);
+    return ref && t.completedAt && open.has(ref) && !pending.has(ref) && written.has(doneFingerprint(t.id, t.completedAt));
+  });
 }
 
 /**
@@ -72,7 +93,7 @@ export function tasksDoneInSkylight(tasks, doneRefs, pendingRefs = []) {
  *           send: (changes: {ref, done}[]) => Promise<{results: object[]}>,
  *           online?: () => boolean,
  *           onError?: (message: string, change?: object) => void,
- *           onSent?: () => void,
+ *           onSent?: () => void, onDelivered?: (change: object) => void,
  *           setTimer?: typeof setTimeout, clearTimer?: typeof clearTimeout, newId?: () => string }} deps
  */
 export function createSkylightPusher(deps) {
@@ -103,6 +124,7 @@ export function createSkylightPusher(deps) {
     const out = afterSend(queue, sent, res?.results);
     queue = out.queue;
     save();
+    for (const c of out.delivered) deps.onDelivered?.(c);
     for (const f of out.failed) deps.onError?.(f.error, f.change);
     if (out.retry) later(RETRY_MS);
     else if (!out.failed.length) deps.onSent?.();

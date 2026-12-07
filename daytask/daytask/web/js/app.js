@@ -15,7 +15,7 @@ import { parseMcpMeetings, planGranolaSave, latestGranolaUpdate, shownSummary, e
 import { renderMarkdown } from './core/markdown.js';
 import { GranolaMcp, registerClient, startDeviceSignIn, waitForApproval, refreshSignIn, revokeSignIn, runGranolaSync, granolaLoginStore, withGranolaLock } from './integrations/granola/mcp.js';
 import { runSkylightImport, planSkylightSync, syncFingerprintsToCheck, titleFingerprint, noteFingerprint, splitSkylightNote } from './integrations/skylight/importer.js';
-import { createSkylightPusher, skylightChoreRef, tasksDoneInSkylight } from './integrations/skylight/push.js';
+import { createSkylightPusher, skylightChoreRef, tasksDoneInSkylight, tasksReopenedInSkylight, doneFingerprint } from './integrations/skylight/push.js';
 import { host } from './host.js';
 import { WEB_VERSION } from './version.js';
 import { applyTheme, applyCachedTheme, activeTheme, onThemeChange } from './theme.js';
@@ -3256,6 +3256,7 @@ async function doSkylightPull({ auto = false } = {}) {
   state.skylightBusy = true;
   if (!auto) render();
   let res = null;
+  const doneTasks = await doneSkylightChores();
   try {
     res = await store.pullSkylight({
       people: state.settings.granolaAliases,
@@ -3263,7 +3264,7 @@ async function doSkylightPull({ auto = false } = {}) {
       today: state.sched.today,
       // Open chores, so the reply says which were checked off in Skylight and their names and notes.
       // Ones with a change still waiting to be sent there are skipped on the way back: DayTask's newer change wins.
-      check: openSkylightChoreRefs(),
+      check: [...openSkylightChoreRefs(), ...doneTasks.map((t) => t.sourceRef)],
     });
   } catch (err) {
     state.skylightError = err.message;
@@ -3283,12 +3284,14 @@ async function doSkylightPull({ auto = false } = {}) {
       logImport: sync.logImport,
     });
     const closed = await closeDoneInSkylight(res.done);
+    const reopened = await reopenUncheckedInSkylight(doneTasks, res.open);
     const updated = await syncSkylightDetails(res);
     state.skylightError = null;
     state.skylightResult = { ...result, warnings: res.warnings || [] };
     const said = [];
     if (!auto || result.added.length) said.push(`added ${result.added.length} task${result.added.length === 1 ? '' : 's'} to Home`);
     if (closed) said.push(`checked off ${closed} done in Skylight`);
+    if (reopened) said.push(`reopened ${reopened} un-checked in Skylight`);
     if (updated) said.push(`updated ${updated} name${updated === 1 ? '' : 's'} or note${updated === 1 ? '' : 's'} changed in Skylight`);
     if (said.length) toast(`Skylight: ${said.join(', ')}`);
   });
@@ -3311,6 +3314,11 @@ function startSkylightPusher() {
       render();
     },
     onSent: () => { if (state.skylightPushError) { state.skylightPushError = null; render(); } },
+    // A check-off that reached Skylight: un-checking it there may now reopen the task.
+    onDelivered: (c) => {
+      const t = c.done === true && state.tasks.find((x) => x.sourceRef === c.ref && x.completedAt);
+      if (t) sync.logImport(doneFingerprint(t.id, t.completedAt), t.id);
+    },
   });
   window.addEventListener('online', () => skylight.flush());
   skylight.flush(); // anything left from last time
@@ -3318,6 +3326,29 @@ function startSkylightPusher() {
 
 function openSkylightChoreRefs() {
   return state.tasks.filter((t) => !t.completedAt && skylightChoreRef(t)).map((t) => t.sourceRef);
+}
+
+/** Skylight chores checked off in the last LOOKBACK days (as far back as the pull looks in Skylight). */
+const SKYLIGHT_LOOKBACK_DAYS = 90;
+async function doneSkylightChores() {
+  try {
+    const loaded = await store.loadDoneSkylightTasks(addDays(state.sched.today, -SKYLIGHT_LOOKBACK_DAYS));
+    const byId = new Map(loaded.map((t) => [t.id, t]));
+    for (const t of state.tasks) if (t.completedAt && skylightChoreRef(t)) byId.set(t.id, t); // this device's newest copy
+    return [...byId.values()].filter((t) => skylightChoreRef(t));
+  } catch { return []; } // not reachable: nothing gets reopened this time
+}
+
+/** Reopens tasks whose chores were un-checked in Skylight (only check-offs that had reached Skylight). Returns how many. */
+async function reopenUncheckedInSkylight(doneTasks, openRefs) {
+  if (!openRefs?.length) return 0;
+  const written = await sync.existingImportFingerprints(doneTasks.map((t) => doneFingerprint(t.id, t.completedAt)));
+  const list = tasksReopenedInSkylight(doneTasks, openRefs, written, skylight?.pendingRefs('done') || []);
+  for (const t of list) {
+    if (!find(t.id)) state.tasks.push({ ...t }); // checked off on an earlier day: not on hand yet
+    await patchTask(t.id, { completedAt: null, completedOn: null }, { fromSkylight: true });
+  }
+  return list.length;
 }
 
 /**
@@ -3355,7 +3386,9 @@ async function closeDoneInSkylight(doneRefs) {
   for (const t of list) {
     await stopTimerIfFor(t.id);
     // Not through setDone: that would send the check-off straight back to Skylight.
-    await patchTask(t.id, { completedAt: new Date().toISOString(), completedOn: state.sched.today }, { fromSkylight: true });
+    const completedAt = new Date().toISOString();
+    await patchTask(t.id, { completedAt, completedOn: state.sched.today }, { fromSkylight: true });
+    sync.logImport(doneFingerprint(t.id, completedAt), t.id); // in Skylight too: un-checking there reopens it
   }
   return list.length;
 }

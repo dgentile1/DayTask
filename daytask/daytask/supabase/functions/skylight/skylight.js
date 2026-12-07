@@ -81,6 +81,17 @@ export function pickTitles(chores, refs) {
   return out;
 }
 
+/** Of the references asked about, the chores Skylight has and shows as NOT checked off. Pure, so it's unit-tested. */
+export function pickOpenRefs(chores, refs) {
+  const asked = new Set(refs || []);
+  const open = new Set();
+  for (const c of chores || []) {
+    const ref = choreRef(c);
+    if (asked.has(ref) && !isDone(c.attributes)) open.add(ref);
+  }
+  return [...open];
+}
+
 /** Of the references asked about, the chores Skylight shows as checked off. Pure, so it's unit-tested. */
 export function pickDoneRefs(chores, refs) {
   const asked = new Set(refs || []);
@@ -371,7 +382,8 @@ async function loadChores(get, fid, today) {
  *   token: a Skylight access token to use instead of signing in; apiVersion: overrides SKYLIGHT_API_VERSION;
  *   people: profile names on Skylight's chore chart (e.g. ["Derrick"]); lists: Skylight list names to include;
  *   frame: which Skylight calendar, by name or id, if the account has more than one;
- *   check: chore references of open DayTask tasks; the ones checked off in Skylight come back in `done`,
+ *   check: chore references of DayTask tasks; the ones checked off in Skylight come back in `done`, the ones
+ *          not checked off in `open` (so a chore un-checked in Skylight can reopen its task),
  *          and each one's current note in `notes` ({ ref: note }) and name in `titles` ({ ref: name }).
  * @param {typeof fetch} fetchImpl
  */
@@ -401,12 +413,14 @@ export async function fetchSkylightItems(opts, fetchImpl) {
   // 4. Chores (Skylight's chore chart / Tasks tab), and which of DayTask's open ones were checked off there.
   let items = [];
   let done = [];
+  let open = [];
   let notes = {};
   let titles = {};
   if (Object.keys(personNames).length || check.length) {
     const chores = await loadChores(get, fid, today);
     if (Object.keys(personNames).length) items = pickChores(chores, Object.keys(personNames), personNames, today);
     done = pickDoneRefs(chores, check);
+    open = pickOpenRefs(chores, check);
     notes = pickNotes(chores, check);
     titles = pickTitles(chores, check);
   }
@@ -427,7 +441,7 @@ export async function fetchSkylightItems(opts, fetchImpl) {
     }
   }
 
-  return { items, done, notes, titles, people: Object.values(personNames), lists: listsFound, warnings };
+  return { items, done, open, notes, titles, people: Object.values(personNames), lists: listsFound, warnings };
 }
 
 /**
