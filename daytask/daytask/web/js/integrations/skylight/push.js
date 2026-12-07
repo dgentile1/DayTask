@@ -59,7 +59,16 @@ export function afterSend(queue, sent, results) {
  * Only those can be reopened by un-checking in Skylight: chores checked off in DayTask before check-offs
  * went to Skylight are still open there, and must not all come back.
  */
-export const doneFingerprint = (taskId, completedAt) => `skylight-done:${taskId}:${completedAt}`;
+export const doneFingerprint = (taskId, completedAt) => `skylight-done:${taskId}:${sameMoment(completedAt)}`;
+
+/**
+ * One spelling per moment: the app writes "...00.123Z" but Supabase reads it back as "...00.123+00:00"
+ * (or with microseconds). Both must give the same fingerprint.
+ */
+function sameMoment(v) {
+  const ms = Date.parse(String(v ?? ''));
+  return Number.isNaN(ms) ? String(v ?? '') : new Date(ms).toISOString();
+}
 
 /**
  * Checked-off tasks whose chores were un-checked in Skylight: the chore is open there now, the check-off

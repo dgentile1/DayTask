@@ -619,3 +619,11 @@ test('pusher: tells which changes reached Skylight', async () => {
   await p.flush();
   assert.deepEqual(delivered.map((c) => [c.ref, c.done]), [['r1', true]]);
 });
+
+test('doneFingerprint: the same moment however the database spells it', () => {
+  const fp = doneFingerprint('t1', '2026-12-07T03:40:00.123Z');
+  assert.equal(doneFingerprint('t1', '2026-12-07T03:40:00.123+00:00'), fp);
+  assert.equal(doneFingerprint('t1', '2026-12-07T03:40:00.123456+00:00'), fp);
+  assert.equal(doneFingerprint('t1', '2026-12-06T21:40:00.123-06:00'), fp);
+  assert.notEqual(doneFingerprint('t1', '2026-12-07T03:40:01.123Z'), fp);
+});

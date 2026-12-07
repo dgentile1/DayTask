@@ -30,6 +30,12 @@ def matches(row, f):
     return True
 
 state = {'version': 0}
+def pg_time(row):
+    """Supabase hands times back as "...00.123+00:00", not the "...00.123Z" the app sends."""
+    v = row.get('completed_at')
+    if isinstance(v, str) and v.endswith('Z'): row['completed_at'] = v[:-1] + '+00:00'
+    return row
+
 def handle(raw):
     p = json.loads(raw)
     if p.get('t') == '__version': return json.dumps(state['version'])
@@ -49,10 +55,10 @@ def handle(raw):
             return json.dumps({'data': None, 'error': {'message': 'duplicate key', 'code': '23505'}})
         row = {'id': str(uuid.uuid4()), 'note': '', 'priority': 'normal', 'context': None, 'completed_at': None,
                'completed_on': None, 'source': 'manual', 'source_ref': None, 'created_at': '2026-11-02T14:00:00Z', 'subtasks': [], 'start_date': None, 'repeat': None, 'status': None, 'updated_at': 'now', **p['payload']}
-        t.append(row); out = row if p['single'] else [row]; changed = True
+        pg_time(row); t.append(row); out = row if p['single'] else [row]; changed = True
     elif a == 'update':
         for r in t:
-            if matches(r, p['f']): r.update(p['payload'])
+            if matches(r, p['f']): pg_time(r.update(p['payload']) or r)
         out = None; changed = True
     elif a == 'upsert':
         row = {'user_id': 'u1', **p['payload']}
@@ -361,8 +367,10 @@ with sync_playwright() as p:
     open_home(pg)
     task_li('Take out trash').locator('[data-act="done"]').click(); pg.wait_for_timeout(3800)
     check(pushes()[-1]['changes'] == [{'ref': TRASH, 'done': True}], 'checked off here, sent to Skylight')
+    pg.reload(); pg.wait_for_selector('#band .day'); pg.wait_for_timeout(1000)  # reopen the app: tasks now come from the database
+    pg.evaluate(f"window.__functions.skylight = window.__skylightBoth; window.__skyOpen = ['{TRASH}']")
     pull()
-    check(not sky_rows('Take out trash')[0]['completed_at'], 'un-checked in Skylight afterwards: reopened here')
+    check(not sky_rows('Take out trash')[0]['completed_at'], 'un-checked in Skylight after reopening the app: reopened here')
     # a chore checked off in DayTask whose check-off never reached Skylight is left alone
     plumber_done = sky_rows('Call plumber')[0]['completed_at']
     pg.evaluate("window.__skyOpen = ['skylight:list:9']")
