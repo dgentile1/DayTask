@@ -86,8 +86,8 @@ const archivedOpen = new Set(); // task ids showing their archived subtasks in t
 // Kept in memory only, so closing and reopening the app folds everything again.
 const subsOpen = new Set();
 try { localStorage.removeItem('daytask.foldedSubtasks'); } catch { /* the old per-device fold list isn't used any more */ }
-// Which Today sections (work / home / app) are collapsed, and the mode they were last set for,
-// so a flip that happened while the app was closed is still applied on the next launch. Per device.
+// Which Today sections (work / home / app) are collapsed, and the mode they were last set for. Per device.
+// Each time the app opens they're reset (see foldListsOnOpen), and again whenever Work and Home swap.
 const SECTIONS_KEY = 'daytask.collapsedSections';
 const COLLAPSIBLE = ['work', 'home', 'app', 'skylight']; // 'skylight': the Skylight block inside Home
 const isCollapsibleKey = (k) => COLLAPSIBLE.includes(k) || /^c-[a-z0-9]{4,16}$/.test(k); // plus your own lists
@@ -104,6 +104,15 @@ function setSectionCollapsed(key, isCollapsed) {
   if (isCollapsed) sectionState.collapsed.add(key); else sectionState.collapsed.delete(key);
   saveSections();
 }
+/** Each time the app opens: the list on top opens and every other list folds, as on a swap. */
+function foldListsOnOpen() {
+  const mode = state.sched?.mode;
+  if (!mode) return;
+  sectionState.collapsed = collapsedAfterFlip(sectionState.collapsed, null, mode, allContexts(cats()));
+  sectionState.mode = mode;
+  saveSections();
+}
+
 /** When Work or Home goes on top, open that list and fold all the others. */
 function syncSectionsToMode() {
   const mode = state.sched?.mode;
@@ -3415,6 +3424,8 @@ async function startApp(uid) {
   window.addEventListener('online', scheduleReload);
   window.addEventListener('online', () => { if (!state.notesLoaded) scheduleNotesReload(); });
   await reload();
+  foldListsOnOpen(); // after loading, so your own lists are known
+  render();
   askAboutExtension();
   loadWebGranolaLogin();
   loadNotes().then(() => requestGranolaSync());

@@ -251,7 +251,8 @@ with sync_playwright() as p:
     check(' '.join(pg.inner_text('.sky-head').split()) == '▾ Skylight 2', 'folded block keeps its count')
     pg.screenshot(path=os.path.join(HERE, 'skylight-folded.png'))
     pg.reload(); pg.wait_for_selector('#band .day'); pg.wait_for_timeout(800)
-    check(not pg.locator('ul[data-list="skylight-home"]').is_visible(), 'still folded after reopening')
+    open_home(pg)  # reopening folds Home (Work is on top); the Skylight block inside keeps its own fold
+    check(pg.locator('ul[data-list="home"]').is_visible() and not pg.locator('ul[data-list="skylight-home"]').is_visible(), 'Skylight block still folded after reopening')
     pg.click('[data-act="toggle-section"][data-section="skylight"]'); pg.wait_for_timeout(200)
     check(pg.locator('ul[data-list="skylight-home"]').is_visible(), 'unfolds again')
     # --- Settings > Imports: list names and the switch
@@ -444,6 +445,14 @@ with sync_playwright() as p:
     pg.wait_for_timeout(3800)
     check(pg.evaluate(f"window.__skyNotes['{MOW}']") == 'Whole yard', 'then it reaches Skylight')
     pg.evaluate("window.__extraItems = []; window.__skyNotes = {}; window.__skyTitles = {}; window.__functions.skylight = window.__skylightOk")
+
+    # --- each time the app opens, only the list on top (Work at 10:00) is open, even after unfolding Home
+    fold = new_page('skylight-fold')  # new_page unfolds Home, like a person would
+    def home_open(): return fold.get_attribute('[data-act="toggle-section"][data-section="home"]', 'aria-expanded')
+    check(home_open() == 'true', 'Home unfolded by hand')
+    fold.reload(); fold.wait_for_selector('#band .day'); fold.wait_for_timeout(1000)
+    check(home_open() == 'false', 'reopening the app folds Home again (Work is on top)')
+    check(fold.get_attribute('[data-act="toggle-section"][data-section="work"]', 'aria-expanded') == 'true', 'and Work is open')
 
     # --- a failing automatic pull on open shows the red box without being asked
     bad = new_page('skylight-bad', "window.__functions.skylight = window.__skylightFail(401, { error: 'Skylight rejected the email or password.' });")
