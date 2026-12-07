@@ -175,6 +175,8 @@ Needs Node.js. Run these from the folder with `supabase/` in it. Your project re
 
 To change the Skylight password later, repeat step 3 (no redeploy needed).
 
+**Automatic deploys (optional, works from a phone).** `.github/workflows/deploy-skylight.yml` redeploys the function whenever its code changes on main, so you don't run step 4 again. Set it up once: create a token at supabase.com/dashboard/account/tokens, then in GitHub open the repo's Settings > Secrets and variables > Actions > New repository secret, name it `SUPABASE_ACCESS_TOKEN` and paste the token. To deploy right away (or retry), open Actions > "Deploy Skylight function" > Run workflow. It deploys with Verify JWT off, since the function checks your sign-in itself.
+
 ## Project structure
 
 ```
