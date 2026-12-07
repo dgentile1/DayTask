@@ -111,6 +111,14 @@ input, textarea {
 textarea { resize: vertical; }
 .date-pick { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: .9rem; }
 .date-pick input { width: auto; padding: 5px 8px; }
+/* × that empties a date: phones' date pickers can't. Only on touch screens; elsewhere the keyboard can. */
+.date-field { display: inline-flex; align-items: stretch; gap: 4px; min-width: 0; }
+.date-field > input { min-width: 0; }
+.date-clear {
+  display: none; flex: none; border: 1px solid var(--line); background: transparent; color: var(--muted);
+  border-radius: var(--radius); padding: 0 10px; font-size: 1.1rem; line-height: 1;
+}
+@media (pointer: coarse) { .date-clear:not([hidden]) { display: block; } }
 .primary {
   background: var(--ink); color: var(--paper); border: 0; border-radius: var(--radius); padding: 8px 16px; font-weight: 700;
 }

@@ -538,6 +538,37 @@ async function removeTask(id) {
 }
 
 // ---------------------------------------------------------------- render guard
+// ---------------------------------------------------------------- clearing a date
+// A phone's own date picker (the iPhone's especially) has no way to empty the box, so a date set
+// by accident stuck. On touch screens an optional date gets a × beside it (styles.css shows it
+// only there). Clearing works like picking: the box's own change handler saves the empty date.
+function dateField(input, value) {
+  return `<span class="date-field">${input}<button type="button" class="date-clear" data-date-clear aria-label="Clear the date" title="Clear the date"${value ? '' : ' hidden'}>×</button></span>`;
+}
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-date-clear]');
+  if (!btn) return;
+  e.preventDefault(); // inside a <label>: don't also open the picker
+  const input = btn.parentElement.querySelector('input[type=date]');
+  btn.hidden = true;
+  if (!input?.value) return;
+  input.value = '';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+});
+/** Show each × only while its box has a date; also after code sets a box (the add form's Starts). */
+function syncDateClears(root = document) {
+  for (const input of root.querySelectorAll('.date-field > input[type=date]')) {
+    const btn = input.parentElement.querySelector('[data-date-clear]');
+    if (btn) btn.hidden = !input.value;
+  }
+}
+for (const type of ['input', 'change']) {
+  document.addEventListener(type, (e) => {
+    if (e.target.matches?.('.date-field > input[type=date]')) syncDateClears(e.target.parentElement);
+  });
+}
+
 function isTyping() {
   const a = document.activeElement;
   return !!(a && a.closest('#view, #band') && (a.tagName === 'TEXTAREA' ||
@@ -554,6 +585,7 @@ function render({ force = false } = {}) {
   const bar = document.querySelector('.topbar');
   if (bar) document.documentElement.style.setProperty('--topbar-h', `${Math.round(bar.getBoundingClientRect().height)}px`);
   if (focusAfterRender) { document.querySelector(focusAfterRender)?.focus(); focusAfterRender = null; }
+  syncDateClears();
 }
 document.addEventListener('focusout', () => setTimeout(() => { if (renderPending) render(); }, 0));
 document.addEventListener('change', (e) => {
@@ -994,8 +1026,8 @@ function editor(t) {
           <option value="all"${isDaily(t) && t.repeat.days === 'all' ? ' selected' : ''}>Every day (Daily)</option>
           <option value="work"${isDaily(t) && t.repeat.days === 'work' ? ' selected' : ''}>Work days only (Daily)</option>
         </select></label>`}
-        ${isDaily(t) ? '' : `<label>Starts (optional)<input type="date" data-field="startDate" value="${esc(t.startDate || '')}" title="The day it joins your Tasks list"></label>
-        <label>Due (optional)<input type="date" data-field="dueDate" value="${esc(t.dueDate || '')}"></label>`}
+        ${isDaily(t) ? '' : `<label>Starts (optional)${dateField(`<input type="date" data-field="startDate" value="${esc(t.startDate || '')}" title="The day it joins your Tasks list">`, t.startDate)}</label>
+        <label>Due (optional)${dateField(`<input type="date" data-field="dueDate" value="${esc(t.dueDate || '')}">`, t.dueDate)}</label>`}
         <div class="seg" role="group" aria-label="List">
           ${allContexts(cats()).map((c) => `<button data-act="ctx" data-val="${esc(c)}" ${pressed(t.context, c)}>${esc(ctxName(c))}</button>`).join('')}
         </div>
@@ -1019,7 +1051,7 @@ function editor(t) {
             <button type="button" class="status-clear" data-act="sub-status-clear" aria-label="Clear the status for ${esc(s.title)}, or remove it when empty" title="Clear the status (when empty, remove it)">×</button>`
               : '<button class="toggle status-toggle" data-act="sub-status-toggle" aria-pressed="false" title="Show a status beside the name">Status</button>'}
             <div class="sub-opts">
-              <label class="date-pick">Due <input type="date" data-sub-due value="${esc(s.dueDate || '')}" aria-label="Subtask due date (optional)"></label>
+              <label class="date-pick">Due ${dateField(`<input type="date" data-sub-due value="${esc(s.dueDate || '')}" aria-label="Subtask due date (optional)">`, s.dueDate)}</label>
               <button class="toggle" data-act="sub-prio" aria-pressed="${s.priority === 'high'}" title="High priority">High</button>
               ${s.done ? '<button class="toggle" data-act="sub-archive" title="Archive: take it off the list, keep the record">Archive</button>' : ''}
               ${(() => { const d = !s.done && dueLabel(s); return d && d.cls !== 'due-later' ? `<span class="meta"><span class="${d.cls}">${esc(d.text)}</span></span>` : ''; })()}
@@ -1039,7 +1071,7 @@ function editor(t) {
           </div>` : ''}
         <div class="sub-new">
           <input type="text" data-sub-new="${esc(t.id)}" value="${esc(subDrafts[t.id]?.title || '')}" placeholder="Add a subtask" maxlength="500" aria-label="New subtask">
-          <input type="date" data-sub-new-due value="${esc(subDrafts[t.id]?.due || '')}" aria-label="New subtask due date (optional)" title="Due date (optional)">
+          ${dateField(`<input type="date" data-sub-new-due value="${esc(subDrafts[t.id]?.due || '')}" aria-label="New subtask due date (optional)" title="Due date (optional)">`, subDrafts[t.id]?.due)}
           <button class="plain" data-act="sub-add">Add</button>
         </div>
       </div>
@@ -1544,7 +1576,7 @@ function daysOffSettingsHtml(s) {
     <p class="hint" id="days-off-empty" style="margin:0"${s.daysOff.length ? ' hidden' : ''}>No days off added.</p>
     <div class="off-add">
       <label>From<input type="date" data-off-start></label>
-      <label>To (optional)<input type="date" data-off-end></label>
+      <label>To (optional)${dateField('<input type="date" data-off-end>')}</label>
       <label class="grow">Name (optional)<input type="text" data-off-name maxlength="60" placeholder="e.g. Vacation"></label>
       <button type="button" class="plain" data-act="off-add">Add</button>
     </div>
@@ -1985,6 +2017,7 @@ function wireView() {
         if (end < start) { toast('The last day can\'t be before the first.'); break; }
         redrawOffLists(form, { daysOff: [...formDaysOff(form), { start, end, name: form.querySelector('[data-off-name]').value }] });
         for (const sel of ['[data-off-start]', '[data-off-end]', '[data-off-name]']) form.querySelector(sel).value = '';
+        syncDateClears(form);
         break;
       }
       case 'off-del': { const form = btn.closest('#settings-form'); btn.closest('li').remove(); redrawOffLists(form); break; }
