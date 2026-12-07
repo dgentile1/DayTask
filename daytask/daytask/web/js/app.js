@@ -701,6 +701,16 @@ function wireStatusMenu() {
   });
   document.addEventListener('input', (e) => { if (e.target === statusMenu.input) { statusMenu.active = -1; drawStatusMenu(); } });
   document.addEventListener('keydown', (e) => {
+    // Enter in a task's or subtask's Status box: take the highlighted pick (if any), save, and leave the box.
+    // (In the "Add a task" form, Enter still adds the task.)
+    const box = e.target.closest?.('[data-status-input]');
+    if (e.key === 'Enter' && box && !box.closest('#add')) {
+      e.preventDefault();
+      if (e.target === statusMenu.input && statusMenu.active >= 0) pickStatus(statusMenu.active);
+      closeStatusMenu();
+      box.blur(); // saves it (the change event), like Tab
+      return;
+    }
     if (e.target !== statusMenu.input) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();

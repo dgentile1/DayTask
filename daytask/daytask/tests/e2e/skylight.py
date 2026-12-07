@@ -446,6 +446,35 @@ with sync_playwright() as p:
     check(pg.evaluate(f"window.__skyNotes['{MOW}']") == 'Whole yard', 'then it reaches Skylight')
     pg.evaluate("window.__extraItems = []; window.__skyNotes = {}; window.__skyTitles = {}; window.__functions.skylight = window.__skylightOk")
 
+    # --- Enter in a Status box saves it and leaves the box (task editor and subtasks)
+    st = new_page('status-enter')
+    st.click('#add [data-ctx="home"]')
+    st.fill('#add input[name=title]', 'Call the bank'); st.press('#add input[name=title]', 'Enter'); st.wait_for_timeout(300)
+    open_home(st)
+    li = st.locator('li.task', has_text='Call the bank').first
+    li.locator('[data-act="expand"]').click(); st.wait_for_timeout(150)
+    li.locator('[data-act="status-toggle"]').click(); st.wait_for_timeout(200)
+    box = st.locator('li.task', has_text='Call the bank').first.locator('input[data-field="status"]')
+    box.type('On hold'); box.press('Enter'); st.wait_for_timeout(400)
+    task = [t for t in db['tasks'] if t['title'] == 'Call the bank'][0]
+    check(task['status'] == 'On hold', f"typed status saved on Enter: {task['status']}")
+    check(not st.evaluate("!!document.activeElement?.matches('[data-status-input]')"), 'and the cursor left the Status box')
+    check(st.locator('#status-menu:visible').count() == 0, 'the list is put away')
+    box = st.locator('li.task', has_text='Call the bank').first.locator('input[data-field="status"]')
+    box.fill(''); box.press('ArrowDown'); box.press('ArrowDown'); box.press('Enter'); st.wait_for_timeout(400)
+    task = [t for t in db['tasks'] if t['title'] == 'Call the bank'][0]
+    check(task['status'] and task['status'] != 'On hold', f"picked from the list with the arrows and Enter: {task['status']}")
+    check(not st.evaluate("!!document.activeElement?.matches('[data-status-input]')"), 'and the cursor left the box')
+    # subtask Status box
+    st.locator('li.task', has_text='Call the bank').first.locator('[data-sub-new]').fill('Find account number')
+    st.locator('li.task', has_text='Call the bank').first.locator('[data-sub-new]').press('Enter'); st.wait_for_timeout(300)
+    st.locator('li.task', has_text='Call the bank').first.locator('[data-act="sub-status-toggle"]').first.click(); st.wait_for_timeout(200)
+    sub = st.locator('li.task', has_text='Call the bank').first.locator('input[data-sub-status]').first
+    sub.type('Waiting'); sub.press('Enter'); st.wait_for_timeout(400)
+    task = [t for t in db['tasks'] if t['title'] == 'Call the bank'][0]
+    check([x.get('status') for x in task['subtasks']] == ['Waiting'], f"subtask status saved on Enter: {task['subtasks']}")
+    check(not st.evaluate("!!document.activeElement?.matches('[data-status-input]')"), 'and the cursor left the subtask Status box')
+
     # --- each time the app opens, only the list on top (Work at 10:00) is open, even after unfolding Home
     fold = new_page('skylight-fold')  # new_page unfolds Home, like a person would
     def home_open(): return fold.get_attribute('[data-act="toggle-section"][data-section="home"]', 'aria-expanded')
