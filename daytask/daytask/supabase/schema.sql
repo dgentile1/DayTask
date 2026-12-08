@@ -21,6 +21,7 @@ create table if not exists public.tasks (
   source        text not null default 'manual' constraint tasks_source_check check (source in ('manual', 'granola', 'skylight')),
   source_ref    text,
   subtasks      jsonb not null default '[]'::jsonb,         -- checklist [{id, title, done}]
+  trello_card   text check (char_length(trello_card) <= 100), -- linked Trello card's short link; null = not linked
   created_at    timestamptz not null default now(),
   updated_at    timestamptz not null default now()
 );
@@ -152,3 +153,6 @@ exception when duplicate_object then null; end $$;
 
 -- Note edits (also migrations/013_note_edits.sql).
 alter table public.meeting_notes add column if not exists edited_summary text; -- your edits; null = not edited
+
+-- Trello cards (also migrations/014_trello_card.sql).
+alter table public.tasks add column if not exists trello_card text check (char_length(trello_card) <= 100); -- null = not linked

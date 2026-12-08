@@ -193,6 +193,9 @@ ul.tasks { list-style: none; margin: 0; padding: 0; }
 .editor label { display: grid; gap: 3px; font-size: .85rem; color: var(--muted); }
 .editor .line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .editor .line.end { justify-content: space-between; }
+.trello-line { font-size: .9rem; }
+.trello-line .trello-card { color: var(--work-text); text-underline-offset: 3px; }
+.trello-line .trello-sent { color: var(--muted); font-size: .85rem; }
 .danger { background: none; border: 1px solid var(--danger); color: var(--danger); border-radius: var(--radius); padding: 5px 12px; }
 .plain { background: none; border: 1px solid var(--line); border-radius: var(--radius); padding: 5px 12px; }
 

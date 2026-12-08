@@ -16,6 +16,7 @@ import { renderMarkdown } from './core/markdown.js';
 import { GranolaMcp, registerClient, startDeviceSignIn, waitForApproval, refreshSignIn, revokeSignIn, runGranolaSync, granolaLoginStore, withGranolaLock } from './integrations/granola/mcp.js';
 import { runSkylightImport, planSkylightSync, syncFingerprintsToCheck, titleFingerprint, noteFingerprint, splitSkylightNote } from './integrations/skylight/importer.js';
 import { createSkylightPusher, skylightChoreRef, tasksDoneInSkylight, tasksReopenedInSkylight, doneFingerprint } from './integrations/skylight/push.js';
+import { parseTrelloCardUrl, trelloCardUrl, fillFromCard, cardDaySeconds, formatEverhour } from './integrations/trello/trello.js';
 import { host } from './host.js';
 import { WEB_VERSION } from './version.js';
 import { applyTheme, applyCachedTheme, activeTheme, onThemeChange } from './theme.js';
@@ -66,6 +67,8 @@ const state = {
   // manage: the page's "Granola account" panel is open.
   granola: { connected: false, plan: null, email: null, syncing: false, done: 0, total: 0, added: 0, lastSync: null, error: null, limited: false, signIn: null, manage: false },
   skylightBusy: false,
+  trelloBusy: null,     // id of the task whose time is being sent to Everhour
+  trelloSent: {},       // { taskId: { day, seconds } }: the last upload from this device, shown beside the button
   skylightResult: null, // { added, skipped, warnings, people, lists } from the last Skylight pull
   skylightError: null,  // last Skylight pull's error, shown in a red box above the due-soon list until closed
   skylightPushError: null, // last failed check-off in Skylight, shown the same way
@@ -894,6 +897,7 @@ function wireAddForm() {
     e.preventDefault();
     const title = form.elements.title.value.trim();
     if (!title) return;
+    const cardRef = parseTrelloCardUrl(title); // a pasted Trello card link: the task is filled from the card
     const fields = {
       title,
       status: state.addStatus ? cleanStatus(form.elements.status.value) : null,
@@ -915,6 +919,16 @@ function wireAddForm() {
     state.addPrio = 'normal';
     state.addDaily = false;
     guarded(async () => {
+      if (cardRef) {
+        const card = await getTrelloCard(cardRef);
+        if (!card) { if (!form.elements.title.value) form.elements.title.value = title; return; } // keep the link to try again
+        const already = state.tasks.find((x) => x.trelloCard === card.shortLink && !x.completedAt);
+        if (already) { state.expandedId = already.id; render(); toast(`Already a task: ${already.title}`); return; }
+        Object.assign(fields, fillFromCard({ note: fields.note }, card));
+        const t = await addTask(fields);
+        toast(`Added from Trello: ${t.title}`);
+        return;
+      }
       const t = await addTask(fields);
       if (t.repeat) toast(`Added to Daily (${t.repeat.days === 'work' ? 'work days' : 'every day'})`);
       else if (t.startDate) toast(`Added. On your list from ${formatDay(t.startDate)}${t.dueDate ? `, due ${formatDay(t.dueDate)}` : ''}`);
@@ -950,6 +964,7 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
   }
   if (t.source === 'granola') meta.push('<span class="src">Granola</span>');
   if (t.source === 'skylight') meta.push('<span class="src">Skylight</span>');
+  if (t.trelloCard) meta.push('<span class="src">Trello</span>');
   if (t.note && state.expandedId !== t.id) meta.push('<span>Note</span>');
   const open = state.expandedId === t.id;
   const subs = daily ? dailySubtasks(t, otherDay ? dailyDay : state.sched.today) : (t.subtasks || []); // fresh on other days
@@ -1020,6 +1035,7 @@ function editor(t) {
           : '<button class="toggle status-toggle" data-act="status-toggle" aria-pressed="false" title="Show a status beside the name">Status</button>'}
       </div>
       <label>Note<textarea data-field="note" rows="3" placeholder="Context, links, who asked">${esc(t.note)}</textarea></label>
+      ${t.trelloCard ? trelloLine(t) : ''}
       <div class="line">
         ${!listHasDaily(t.context, cats()) && !isDaily(t) ? '' : `<label>Repeats<select data-repeat>
           <option value=""${!isDaily(t) ? ' selected' : ''}>Doesn't repeat</option>
@@ -1080,6 +1096,26 @@ function editor(t) {
         <button class="plain" data-act="collapse">Close</button>
       </div>
     </div>`;
+}
+
+/** In a linked task's editor: the card, the Everhour upload button and Unlink. */
+function trelloLine(t) {
+  const today = state.sched.today;
+  const secs = cardDaySeconds(state.entries, t.id, today, new Date(), tz());
+  const busy = state.trelloBusy === t.id;
+  const sent = state.trelloSent[t.id]?.day === today ? state.trelloSent[t.id] : null;
+  const label = busy ? 'Uploading…' : sent ? 'Upload again' : "Upload today's time";
+  const running = runningEntries(state.entries).some((r) => r.taskId === t.id);
+  const tip = secs
+    ? `Sets your Everhour time on this card for ${formatDay(today)} to the time tracked today on this task and its subtasks${running ? ' (the running timer counts up to the moment you press)' : ''}. Uploading again replaces it.`
+    : 'No time tracked on this task today';
+  return `
+      <div class="line trello-line">
+        <a class="trello-card" href="${esc(trelloCardUrl(t.trelloCard))}" target="_blank" rel="noopener">Trello card ↗</a>
+        <button class="plain" data-act="trello-upload" title="${esc(tip)}" ${busy || !secs ? 'disabled' : ''}>${esc(label)}${secs && !running ? ` (${esc(formatEverhour(secs))})` : ''}</button>
+        ${sent ? `<span class="trello-sent">Sent ${esc(formatEverhour(sent.seconds))} to Everhour</span>` : ''}
+        <button class="link" data-act="trello-unlink" title="Stop linking this task to the Trello card">Unlink</button>
+      </div>`;
 }
 
 function section(key, title, tasks, { secondary = false, emptyText = null, sortable = true, daily = [], dailyDone = 0, dailyDay = null, collapsible = false, skylight = [] } = {}) {
@@ -1936,6 +1972,14 @@ function wireView() {
       case 'classify': case 'ctx': guarded(() => patchTask(id, { context: btn.dataset.val })); break;
       case 'prio': guarded(() => patchTask(id, { priority: btn.dataset.val })); break;
       case 'delete': guarded(() => removeTask(id)); break;
+      case 'trello-upload': uploadTrelloTime(id); break;
+      case 'trello-unlink': {
+        const card = find(id)?.trelloCard;
+        if (!card) break;
+        guarded(() => patchTask(id, { trelloCard: null }));
+        toast('Unlinked from the Trello card', { label: 'Undo', run: () => guarded(() => patchTask(id, { trelloCard: card })) });
+        break;
+      }
       case 'pick-day':
         state.cal.selected = btn.dataset.date;
         $('#add').elements.start.value = btn.dataset.date > state.sched.today ? btn.dataset.date : '';
@@ -2335,6 +2379,11 @@ function wireView() {
     if (el.dataset.field && id) {
       let value = el.value;
       if (el.dataset.field === 'title') { value = value.trim(); if (!value) { el.value = find(id).title; return; } }
+      if (el.dataset.field === 'title' && parseTrelloCardUrl(value)) { // a Trello card link pasted as the name: fill the task from the card
+        el.value = find(id).title;
+        fillTaskFromTrello(id, parseTrelloCardUrl(value));
+        return;
+      }
       if (el.dataset.field === 'status') { value = cleanStatus(value); if (!value) statusOpen.delete(`task:${id}`); } // blank = no status
       if (el.dataset.field === 'dueDate' && !value) value = null; // cleared: no deadline
       if (el.dataset.field === 'startDate' && (!value || value <= state.sched.today)) value = null; // on the list now
@@ -3290,6 +3339,49 @@ async function doImport(force, payload = null) {
   });
   state.importBusy = false;
   render();
+}
+
+// ---------------------------------------------------------------- Trello and Everhour
+/** The card for a pasted link, or null (with a message) when Trello can't be reached or has no such card. */
+async function getTrelloCard(ref) {
+  toast('Getting the Trello card…');
+  try {
+    return await store.trelloCard(ref);
+  } catch (err) {
+    toast(`Trello: ${err.message}`);
+    return null;
+  }
+}
+
+/** A Trello card link pasted as a task's name: the card's name and description fill the task, and it's linked. */
+async function fillTaskFromTrello(id, ref) {
+  const card = await getTrelloCard(ref);
+  const t = find(id);
+  if (!card || !t) return;
+  const before = { title: t.title, note: t.note, trelloCard: t.trelloCard ?? null };
+  await guarded(() => patchTask(id, fillFromCard(t, card)));
+  toast(`Filled from Trello: ${find(id)?.title ?? card.name}`, { label: 'Undo', run: () => guarded(() => patchTask(id, before)) });
+}
+
+/** Upload pressed: today's time on the task (and its subtasks) becomes this card's time in Everhour for today. */
+async function uploadTrelloTime(id) {
+  const t = find(id);
+  if (!t?.trelloCard || state.trelloBusy) return;
+  const day = state.sched.today;
+  const seconds = cardDaySeconds(state.entries, id, day, new Date(), tz());
+  if (!seconds) { toast('No time tracked on this task today.'); return; }
+  state.trelloBusy = id;
+  render();
+  try {
+    const res = await store.trelloUploadTime({ card: t.trelloCard, day, seconds });
+    state.trelloSent[id] = { day, seconds: res?.seconds ?? seconds };
+    toast(`Everhour: ${formatEverhour(res?.seconds ?? seconds)} on ${formatDay(day)} for ${res?.name || t.title}`);
+  } catch (err) {
+    toast(`Everhour upload failed: ${err.message}`);
+  } finally {
+    state.trelloBusy = null;
+    render();
+  }
 }
 
 // ---------------------------------------------------------------- Skylight import

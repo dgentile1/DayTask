@@ -7,18 +7,18 @@ const sb = window.supabase.createClient(DAYTASK_CONFIG.supabaseUrl, DAYTASK_CONF
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'daytask.auth' },
 });
 
-const COLS = 'id,title,note,status,due_date,start_date,repeat,priority,context,sort_key,completed_at,completed_on,source,source_ref,subtasks,created_at,updated_at';
+const COLS = 'id,title,note,status,due_date,start_date,repeat,priority,context,sort_key,completed_at,completed_on,source,source_ref,subtasks,trello_card,created_at,updated_at';
 
 const fromRow = (r) => ({
   id: r.id, title: r.title, note: r.note ?? '', status: r.status ?? null, dueDate: r.due_date, startDate: r.start_date ?? null, repeat: normalizeRepeat(r.repeat), priority: r.priority,
   context: r.context, sortKey: Number(r.sort_key), completedAt: r.completed_at, completedOn: r.completed_on,
-  source: r.source, sourceRef: r.source_ref, subtasks: sortSubtasks(normalizeSubtasks(r.subtasks)), createdAt: r.created_at, updatedAt: r.updated_at,
+  source: r.source, sourceRef: r.source_ref, subtasks: sortSubtasks(normalizeSubtasks(r.subtasks)), trelloCard: r.trello_card ?? null, createdAt: r.created_at, updatedAt: r.updated_at,
 });
 
 const FIELD_MAP = {
   id: 'id', // tasks get their id on the device, so they can be created offline
   title: 'title', note: 'note', status: 'status', dueDate: 'due_date', startDate: 'start_date', repeat: 'repeat', priority: 'priority', context: 'context',
-  sortKey: 'sort_key', completedAt: 'completed_at', completedOn: 'completed_on', source: 'source', sourceRef: 'source_ref', subtasks: 'subtasks', createdAt: 'created_at',
+  sortKey: 'sort_key', completedAt: 'completed_at', completedOn: 'completed_on', source: 'source', sourceRef: 'source_ref', subtasks: 'subtasks', trelloCard: 'trello_card', createdAt: 'created_at',
 };
 function toRow(patch) {
   const row = {};
@@ -139,12 +139,21 @@ export const pullSkylight = (body) => invokeSkylight(body);
 /** Checks chores off (or back on) in Skylight. changes: [{ ref, done }]. Returns { results }. */
 export const pushSkylight = (changes, today) => invokeSkylight({ action: 'push', changes, today });
 
-async function invokeSkylight(body) {
-  const { data, error } = await sb.functions.invoke('skylight', { body });
+const invokeSkylight = (body) => invokeFunction('skylight', 'Skylight', body);
+
+/** A Trello card's name and description: { id, shortLink, name, desc, url, closed }. Through the `trello` Edge Function. */
+export const trelloCard = async (card) => (await invokeFunction('trello', 'Trello', { action: 'card', card })).card;
+
+/** Sets your Everhour time on a Trello card for `day` to `seconds` (replacing that day's earlier upload). Returns { ok, task, name, day, seconds }. */
+export const trelloUploadTime = ({ card, day, seconds }) => invokeFunction('trello', 'Trello', { action: 'time', card, day, seconds });
+
+/** Calls one of DayTask's Edge Functions. Errors carry the function's own message and `retry` (worth trying again later). */
+async function invokeFunction(name, label, body) {
+  const { data, error } = await sb.functions.invoke(name, { body });
   if (error) {
-    // The function's own message (wrong password, profile not found...) is in the response body.
+    // The function's own message (wrong password, card not found...) is in the response body.
     // Supabase's own errors (function not found, JWT rejected, failed to start) use message/msg instead.
-    let message = error.message || 'Skylight request failed';
+    let message = error.message || `${label} request failed`;
     const res = error.context;
     if (res && typeof res.text === 'function') {
       try {
@@ -153,12 +162,12 @@ async function invokeSkylight(body) {
         try { j = JSON.parse(text); } catch { /* not JSON */ }
         const detail = j?.error || j?.message || j?.msg || text.slice(0, 200);
         message = `${detail || message}${res.status ? ` (HTTP ${res.status})` : ''}`;
-        if (res.status === 404) message += '. Is the function deployed with the name skylight?';
-        if (res.status === 401 && !j?.error) message += '. Try turning off "Verify JWT" on the skylight function (it checks your sign-in itself).';
+        if (res.status === 404) message += `. Is the function deployed with the name ${name}?`;
+        if (res.status === 401 && !j?.error) message += `. Try turning off "Verify JWT" on the ${name} function (it checks your sign-in itself).`;
       } catch { /* body unreadable */ }
     }
     if (error.name === 'FunctionsFetchError' || error.name === 'FunctionsRelayError') {
-      message = `Couldn't reach the Skylight function. Is it deployed, and are you online? (${message})`;
+      message = `Couldn't reach the ${label} function. Is it deployed, and are you online? (${message})`;
     }
     const err = new Error(message);
     // Worth trying again later: no connection, or a server-side hiccup (not a refusal like a wrong password).
