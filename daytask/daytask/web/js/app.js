@@ -289,7 +289,12 @@ async function changeSubtasks(id, fn, { refocus = null } = {}) {
 
 async function setDone(id, done) {
   const dt = find(id);
-  if (done) await stopTimerIfFor(id);
+  if (done) {
+    await stopTimerIfFor(id);
+    // Checking a task off folds it up: close its editor and its unfolded subtasks.
+    if (state.expandedId === id) state.expandedId = null;
+    subsOpen.delete(id);
+  }
   if (isDaily(dt)) {
     await patchTask(id, { repeat: { ...dt.repeat, doneOn: done ? state.sched.today : null } });
     if (done) toast(`Done for today: ${dt.title}`, { label: 'Undo', run: () => guarded(() => setDone(id, false)) });
