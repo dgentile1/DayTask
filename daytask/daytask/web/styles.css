@@ -626,6 +626,26 @@ html { scroll-padding-top: calc(env(safe-area-inset-top, 0px) + var(--topbar-h, 
    Add box itself would scroll the page to "reveal" it.) --add-h is 0 when it isn't pinned. */
 #view * { scroll-margin-top: var(--add-h, 0px); }
 
+/* Search as you type in Add a task: matched words marked, a line over the narrowed list,
+   matches that aren't on screen listed under the box, and the one picked with ↓ ↑ outlined. */
+mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inherit; border-radius: 2px; }
+.search-summary { margin: 10px 14px 4px; font-size: .9rem; color: var(--muted); display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.search-summary .keys { font-size: .82rem; }
+@media (pointer: coarse) { .search-summary .keys { display: none; } } /* no arrow keys on a phone */
+.task.search-pick { outline: 2px solid var(--work-text); outline-offset: -2px; }
+.add-matches { display: grid; gap: 2px; border: 1px solid var(--line); border-radius: var(--radius); padding: 4px; background: var(--paper); }
+.add-matches[hidden] { display: none; }
+.add-matches-head, .add-matches-more { padding: 2px 8px; font-size: .75rem; color: var(--muted); }
+.add-matches-head { font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.add-match {
+  display: grid; gap: 1px; text-align: left; background: none; border: 0; border-radius: calc(var(--radius) - 2px);
+  padding: 6px 8px; color: var(--ink); font: inherit; cursor: pointer;
+}
+.add-match:hover, .add-match.search-pick { background: var(--surface); }
+.add-match.search-pick { outline: 2px solid var(--work-text); outline-offset: -2px; }
+.add-match .t { overflow-wrap: anywhere; }
+.add-match .sub-hit, .add-match .where { font-size: .8rem; color: var(--muted); }
+
 /* App list */
 .task.ctx-app { border-left-color: var(--app); }
 .meta .ctx-app { color: var(--app-text); }

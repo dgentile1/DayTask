@@ -26,6 +26,7 @@ import {
   formatDuration, parseDuration, weekDays,
 } from './core/timer.js';
 import { COLOR_KEYS, COLOR_LABELS, DEFAULT_COLORS } from './core/colors.js';
+import { searchTerms, searchTasks, highlightParts } from './core/search.js';
 
 // ---------------------------------------------------------------- state
 const state = {
@@ -131,6 +132,15 @@ const ctxName = (c) => contextLabel(c, cats());                    // a list's n
 const knownCtx = (c) => allContexts(cats()).includes(c);           // false for a list deleted on another device
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const find = (id) => state.tasks.find((t) => t.id === id);
+
+// Search as you type in Add a task (wireAddSearch). terms: the words typed (none: not searching);
+// hits: task id -> how it matched (core/search.js), worked out again on every render.
+const addSearch = { query: '', terms: [], hits: new Map(), activeId: null, savedScroll: null, timer: 0 };
+const searching = () => addSearch.terms.length > 0;
+/** Escaped text, with the words being searched for marked. */
+const hl = (s) => (searching()
+  ? highlightParts(s, addSearch.terms).map((p) => (p.hit ? `<mark>${esc(p.text)}</mark>` : esc(p.text))).join('')
+  : esc(s));
 
 // ---------------------------------------------------------------- toast
 let toastTimer;
@@ -580,9 +590,11 @@ function render({ force = false } = {}) {
   if (dragging || pointerHeld || (!force && isTyping())) { renderPending = true; return; }
   renderPending = false;
   renderBand();
+  addSearch.hits = searchTasks(state.tasks, addSearch.terms);
   renderAddForm();
   if (statusMenu.input && (!statusMenu.input.isConnected || !statusMenu.input.offsetParent)) closeStatusMenu(); // its Status box was redrawn or hidden away
   if (!(state.view === 'settings' && settingsDirty && !force)) renderView();
+  renderAddMatches();
   syncAddPin();
   if (focusAfterRender) { document.querySelector(focusAfterRender)?.focus(); focusAfterRender = null; }
   syncDateClears();
@@ -954,6 +966,8 @@ function wireAddForm() {
       context: state.addCtx,
     };
     form.elements.title.value = '';
+    clearTimeout(addSearch.timer);
+    setAddQuery('');
     form.elements.status.value = '';
     state.addStatus = false;
     form.elements.note.value = '';
@@ -982,8 +996,143 @@ function wireAddForm() {
   });
 }
 
+// ---------------------------------------------------------------- search as you type in Add a task
+// Typing two or more characters in the Add box narrows the Tasks tab to the tasks that match
+// (todayHtml), and lists the matches that aren't on screen (starting later, or on the Calendar tab,
+// any match) at the bottom of the form, just above the list (renderAddMatches). Enter still adds the task; ↓ ↑ pick a match and Enter
+// opens it; Escape steps back (drops the pick, then clears the box). Matching: core/search.js.
+const MAX_ADD_MATCHES = 5;
+
+/** Search for what's in the box (or stop, for a Trello link, a web address or too little text). */
+function setAddQuery(value, { restoreScroll = true } = {}) {
+  const was = searching();
+  const v = String(value ?? '');
+  const terms = parseTrelloCardUrl(v) || /^\s*https?:\/\//i.test(v) ? [] : searchTerms(v);
+  addSearch.query = v;
+  if (terms.join(' ') === addSearch.terms.join(' ')) return;
+  addSearch.terms = terms;
+  addSearch.activeId = null;
+  if (!was && searching()) addSearch.savedScroll = window.scrollY;
+  render();
+  if (searching()) { if (state.view === 'today') window.scrollTo(0, 0); return; } // matches start at the top
+  if (was && restoreScroll && addSearch.savedScroll != null) window.scrollTo(0, addSearch.savedScroll); // back where you were
+  addSearch.savedScroll = null;
+}
+
+/** Empty the Add box and show everything again. */
+function clearAddSearch(opts) {
+  const box = $('#add').elements.title;
+  box.value = '';
+  clearTimeout(addSearch.timer);
+  setAddQuery('', opts);
+  queueAddPin();
+}
+
+function addMatchWhere(t) {
+  const bits = [];
+  if (t.context && knownCtx(t.context)) bits.push(ctxName(t.context));
+  if (t.completedAt) bits.push('Done today');
+  else if (isDaily(t)) bits.push('Daily');
+  else if (t.startDate && t.startDate > state.sched.today) bits.push(`Starts ${formatDay(t.startDate)}`);
+  else { const d = dueLabel(t); if (d) bits.push(d.text); }
+  return bits.join(' · ');
+}
+
+/** The matches that aren't drawn in the view, under the Add box. */
+function renderAddMatches() {
+  const box = $('#add-matches');
+  const form = $('#add');
+  if (!box) return;
+  const onScreen = new Set([...document.querySelectorAll('#view .task[data-id]')].map((li) => li.dataset.id));
+  const rest = searching() && !form.hidden
+    ? [...addSearch.hits].filter(([id]) => !onScreen.has(id)).map(([id, hit]) => ({ t: find(id), hit })).filter((x) => x.t)
+      .sort((a, b) => Number(b.hit.title) - Number(a.hit.title)) // name matches first
+    : [];
+  box.hidden = !rest.length;
+  box.innerHTML = rest.length ? `
+    <div class="add-matches-head">Already added${state.view === 'today' ? ', not on the list today' : ''}</div>
+    ${rest.slice(0, MAX_ADD_MATCHES).map(({ t, hit }) => {
+      const sub = hit.title ? null : (t.subtasks || []).find((x) => x.id === hit.subs[0]);
+      const where = addMatchWhere(t);
+      return `<button type="button" class="add-match" data-act="search-open" data-id="${esc(t.id)}">
+        <span class="t">${hl(t.title)}</span>
+        ${sub ? `<span class="sub-hit">Subtask: ${hl(sub.title)}</span>` : ''}
+        ${where ? `<span class="where">${esc(where)}</span>` : ''}</button>`;
+    }).join('')}
+    ${rest.length > MAX_ADD_MATCHES ? `<div class="add-matches-more">and ${rest.length - MAX_ADD_MATCHES} more: keep typing to narrow it down</div>` : ''}` : '';
+  markAddPick();
+}
+
+/** What ↓ ↑ move through, top to bottom: the matches under the box, then the narrowed Tasks list. */
+function addPickIds() {
+  const rows = state.view === 'today' && searching() ? [...document.querySelectorAll('#view .task[data-id]')].map((li) => li.dataset.id) : [];
+  return [...[...document.querySelectorAll('#add-matches [data-id]')].map((b) => b.dataset.id), ...rows];
+}
+
+function markAddPick(scroll = false) {
+  if (addSearch.activeId && !addPickIds().includes(addSearch.activeId)) addSearch.activeId = null;
+  for (const el of document.querySelectorAll('.search-pick')) el.classList.remove('search-pick');
+  const id = addSearch.activeId;
+  if (!id) return;
+  const sel = `[data-id="${CSS.escape(id)}"]`;
+  const el = (state.view === 'today' && document.querySelector(`#view .task${sel}`)) || document.querySelector(`#add-matches ${sel}`);
+  el?.classList.add('search-pick');
+  if (scroll) el?.scrollIntoView({ block: 'nearest' });
+}
+
+/** Open a match: clear the search and show the task opened, on Tasks (or the Calendar, if it starts later). */
+function openMatch(id) {
+  const t = find(id);
+  if (!t) return;
+  clearAddSearch({ restoreScroll: false });
+  // Unfold the list (and block) it's in, so it's there to open.
+  for (const k of [t.context, t.trelloCard ? 'trello' : null, t.source === 'skylight' ? 'skylight' : null]) {
+    if (k && sectionState.collapsed.has(k)) setSectionCollapsed(k, false);
+  }
+  state.expandedId = id;
+  if (!t.completedAt && t.startDate && t.startDate > state.sched.today) {
+    const [y, m] = t.startDate.split('-').map(Number);
+    state.view = 'calendar';
+    state.cal.year = y; state.cal.month0 = m - 1; state.cal.selected = t.startDate;
+    $('#add').elements.start.value = t.startDate;
+  } else {
+    state.view = 'today';
+  }
+  render({ force: true });
+  const row = document.querySelector(`#view .task[data-id="${CSS.escape(id)}"]`);
+  if (row) row.scrollIntoView({ block: 'center' });
+  else toast(`Not on the list today: ${t.title}`);
+}
+
+function wireAddSearch() {
+  const box = $('#add').elements.title;
+  box.setAttribute('aria-controls', 'add-matches');
+  box.addEventListener('input', () => {
+    clearTimeout(addSearch.timer);
+    addSearch.timer = setTimeout(() => setAddQuery(box.value), box.value.trim() ? 120 : 0);
+  });
+  box.addEventListener('keydown', (e) => {
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && searching()) {
+      const ids = addPickIds();
+      if (!ids.length) return;
+      e.preventDefault();
+      const i = ids.indexOf(addSearch.activeId);
+      const next = e.key === 'ArrowDown' ? Math.min(i + 1, ids.length - 1) : i - 1; // ↑ past the first: back to just the box
+      addSearch.activeId = next >= 0 ? ids[next] : null;
+      markAddPick(true);
+    } else if (e.key === 'Enter' && addSearch.activeId) {
+      e.preventDefault(); // open the pick instead of adding
+      openMatch(addSearch.activeId);
+    } else if (e.key === 'Escape') {
+      if (addSearch.activeId) { e.preventDefault(); addSearch.activeId = null; markAddPick(); }
+      else if (box.value) { e.preventDefault(); clearAddSearch(); }
+    }
+  });
+}
+
 // ---------------------------------------------------------------- task rows
 function taskRow(t, { drag = true, showDate = false, showContext = false, grouped = false, dailyDay = null, block = null } = {}) {
+  if (searching()) drag = false; // the list is narrowed to what matches: no reordering against hidden neighbours
   const daily = isDaily(t);
   // On the Calendar, a daily task on a day other than today can't be checked off from there.
   const otherDay = daily && dailyDay && dailyDay !== state.sched.today;
@@ -1016,7 +1165,9 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
   const live = subs.filter((s) => !s.archived); // archived ones are kept, just not listed
   // Folded (the default): only High priority and due-soon or overdue subtasks show. The pill unfolds the rest.
   const unfolded = subsOpen.has(t.id);
-  const shown = subtasksToShow(subs, { expanded: unfolded, today: state.sched.today, dueSoonDays: state.settings.dueSoonDays });
+  let shown = subtasksToShow(subs, { expanded: unfolded, today: state.sched.today, dueSoonDays: state.settings.dueSoonDays });
+  const hitSubs = new Set(searching() ? addSearch.hits.get(t.id)?.subs : []); // subtasks that match what's typed show too
+  if (hitSubs.size) { const ids = new Set(shown.map((s) => s.id)); shown = live.filter((s) => ids.has(s.id) || hitSubs.has(s.id)); }
   const hiddenCount = live.length - shown.length;
   const showSubs = shown.length && !open && !t.completedAt && !dailyDone;
   return `
@@ -1025,7 +1176,7 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
       ${drag ? '<span class="drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span>' : ''}
       <input type="checkbox" class="check" data-act="done" ${t.completedAt || dailyDone ? 'checked' : ''}${otherDay ? ' disabled title="Daily tasks are checked off on the day"' : ''} aria-label="Mark ${esc(t.title)} done${daily ? ' for today' : ''}">
       <button class="title-btn" data-act="expand" aria-expanded="${open}">
-        <span class="t">${esc(t.title)}</span>
+        <span class="t">${hl(t.title)}</span>
         ${meta.length ? `<span class="meta">${meta.join('')}</span>` : ''}
       </button>
       ${!t.completedAt && !dailyDone && !otherDay && timers ? timerButton(t) : ''}
@@ -1042,7 +1193,7 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
       <li class="sub${s.done ? ' done' : ''}" data-sub="${esc(s.id)}">
         <input type="checkbox" class="sub-check" data-act="sub-done" ${s.done ? 'checked' : ''}${otherDay ? ' disabled' : ''} aria-label="Mark ${esc(s.title)} done">
         <button class="sub-title-btn" data-act="sub-rename" title="Change this name">
-          <span class="sub-body"><span class="sub-title">${esc(s.title)}</span>${subMeta(s)}</span></button>
+          <span class="sub-body"><span class="sub-title">${hl(s.title)}</span>${subMeta(s)}</span></button>
         ${!s.done && !otherDay && !t.completedAt && timers ? timerButton(t, s) : ''}
         ${s.done && !otherDay && !t.completedAt ? `<button class="sub-archive" data-act="sub-archive"
           title="Archive: take it off the list, keep the record" aria-label="Archive subtask ${esc(s.title)}">Archive</button>` : ''}
@@ -1163,7 +1314,7 @@ function trelloLine(t) {
  */
 function taskBlock(name, cls, label, key, tasks) {
   if (!tasks.length) return '';
-  const folded = sectionState.collapsed.has(name);
+  const folded = sectionState.collapsed.has(name) && !searching(); // matches are never folded away
   const id = `${cls}-list-${key}`;
   return `
     <div class="${cls}-block${folded ? ' collapsed' : ''}">
@@ -1186,7 +1337,7 @@ function section(key, title, tasks, { secondary = false, emptyText = null, sorta
   const hasBlocks = daily.length || skylight.length || trello.length;
   // Today's Work, Home and App lists fold up under their heading; the count stays visible.
   if (collapsible) {
-    const isCollapsed = sectionState.collapsed.has(key);
+    const isCollapsed = sectionState.collapsed.has(key) && !searching();
     const count = tasks.length + daily.length + skylight.length + trello.length;
     const head = `<h2><button class="section-toggle" data-act="toggle-section" data-section="${esc(key)}" aria-expanded="${!isCollapsed}" aria-controls="section-${esc(key)}">
       <span class="chev" aria-hidden="true">▾</span><span class="section-title${/^c-/.test(key) ? ` ctx-${esc(key)}` : ''}">${esc(title)}</span> <span class="count">${count || ''}</span></button></h2>`;
@@ -1250,6 +1401,9 @@ function initCategorySortable(root) {
 
 function todayHtml() {
   const v = buildTodayView(state.tasks, state.sched, { categories: cats() });
+  // Typing in Add a task narrows every list to what matches; tasks that aren't on this list
+  // (starting later) are offered under the Add box instead (renderAddMatches).
+  if (searching()) return searchTodayHtml(v, (l) => l.filter((t) => addSearch.hits.has(t.id)));
   const parts = [skylightErrorHtml(), dueBannerHtml()];
   if (state.sched.dayOff) parts.push(`<p class="day-off-note">Day off${state.sched.dayOff.name ? `: ${esc(state.sched.dayOff.name)}` : ''}. Home stays on top today.</p>`);
   if (v.startsLater.length) {
@@ -1281,6 +1435,38 @@ function todayHtml() {
   if (v.done.length) {
     parts.push(`<section class="section secondary"><h2>Done today <span class="count">${v.done.length}</span></h2>
       <ul class="tasks">${v.done.map((t) => taskRow(t, { drag: false, showContext: true })).join('')}</ul></section>`);
+  }
+  return parts.join('');
+}
+
+/** The Tasks tab while searching: only what matches, every list open, no banners or hints. */
+function searchTodayHtml(v, f) {
+  const n = addSearch.hits.size;
+  const quoted = `“${esc(addSearch.query.trim())}”`;
+  const parts = [`<p class="search-summary" role="status">${n
+    ? `${n} task${n === 1 ? '' : 's'} match${n === 1 ? 'es' : ''} ${quoted}. <span class="keys">↓ to pick one, Enter adds a new task, Esc clears.</span>`
+    : `Nothing matches ${quoted}. <span class="keys">Enter adds it as a new task, Esc clears.</span>`}
+    <button type="button" class="link" data-act="search-clear">Clear</button></p>`];
+  if (f(v.unsorted).length) parts.push(section('none', 'Needs sorting', f(v.unsorted)));
+  for (const key of v.order) {
+    const label = ctxName(key);
+    const secondary = key !== state.sched.mode;
+    if (key === 'app') { parts.push(section('app', 'App', f(v.app), { secondary: true, collapsible: true })); continue; }
+    if (findCategory(key, cats())) {
+      const daily = f(v.dailyFor(key));
+      parts.push(section(key, label, f(v[key]), { secondary: true, collapsible: true, daily, dailyDone: v.dailyDone(daily) }));
+      continue;
+    }
+    const daily = f(key === 'work' ? v.dailyWork : v.dailyHome);
+    parts.push(section(key, label, f(v[key]), {
+      secondary, collapsible: true, daily, dailyDone: v.dailyDone(daily),
+      skylight: key === 'home' ? f(v.skylightHome) : [], trello: key === 'work' ? f(v.trelloWork) : [],
+    }));
+  }
+  const done = f(v.done);
+  if (done.length) {
+    parts.push(`<section class="section secondary"><h2>Done today <span class="count">${done.length}</span></h2>
+      <ul class="tasks">${done.map((t) => taskRow(t, { drag: false, showContext: true })).join('')}</ul></section>`);
   }
   return parts.join('');
 }
@@ -2021,6 +2207,8 @@ function wireView() {
     const id = btn.closest('.task')?.dataset.id;
     switch (act) {
       case 'pin': host.toggleTopMost(); break;
+      case 'search-clear': clearAddSearch(); $('#add').elements.title.focus(); break;
+      case 'search-open': openMatch(btn.dataset.id); break;
       case 'expand': state.expandedId = state.expandedId === id ? null : id; render(); break;
       case 'collapse': state.expandedId = null; render(); break;
       case 'classify': case 'ctx':
@@ -3647,6 +3835,7 @@ async function main() {
   applyCachedTheme();
   onThemeChange(() => { if (state.sched && !$('#app').hidden) renderBand(); });
   wireAddForm();
+  wireAddSearch();
   wireAddPin();
   wireView();
   wireStatusMenu();
