@@ -514,9 +514,10 @@ export function buildTodayView(tasks, state, { includeNotStarted = false, catego
   const daily = tasks.filter((t) => !t.completedAt && dailyShowsToday(t, state)).sort(bySortKey);
   // Skylight tasks in Home: their own block between Daily and the rest, in your order. Overdue ones
   // stay in it (not pinned with Home's carried-over tasks).
-  const isSky = (t) => t.source === 'skylight' && t.context === 'home';
-  // Tasks linked to a Trello card in Work: their own block right after Daily, the same way.
-  const isTrello = (t) => !!t.trelloCard && t.context === 'work';
+  // Tasks linked to a Trello card are always Work tasks: their own block in Work right after Daily,
+  // the same way (and never in another list, even one saved elsewhere before this rule).
+  const isTrello = (t) => !!t.trelloCard;
+  const isSky = (t) => t.source === 'skylight' && t.context === 'home' && !isTrello(t);
   return {
     startsLater: later.sort((a, b) => a.startDate.localeCompare(b.startDate) || bySortKey(a, b)),
     // Your own lists come after Work and Home (in the order set in Settings); App always comes last.
@@ -529,11 +530,11 @@ export function buildTodayView(tasks, state, { includeNotStarted = false, catego
     dailyDone: (list) => list.filter((t) => dailyDoneToday(t, state.today)).length,
     work: listOrder(open.filter((t) => t.context === 'work' && !isTrello(t)), state),
     trelloWork: open.filter(isTrello).sort(bySortKey),
-    home: listOrder(open.filter((t) => t.context === 'home' && !isSky(t)), state),
+    home: listOrder(open.filter((t) => t.context === 'home' && !isSky(t) && !isTrello(t)), state),
     skylightHome: open.filter(isSky).sort(bySortKey),
-    app: listOrder(open.filter((t) => t.context === 'app'), state),
-    ...Object.fromEntries(customIds.map((id) => [id, listOrder(open.filter((t) => t.context === id), state)])),
-    unsorted: listOrder(open.filter((t) => !ctxOf(t)), state),
+    app: listOrder(open.filter((t) => t.context === 'app' && !isTrello(t)), state),
+    ...Object.fromEntries(customIds.map((id) => [id, listOrder(open.filter((t) => t.context === id && !isTrello(t)), state)])),
+    unsorted: listOrder(open.filter((t) => !ctxOf(t) && !isTrello(t)), state),
     done: tasks.filter((t) => t.completedAt && t.completedOn === state.today)
       .sort((a, b) => String(b.completedAt).localeCompare(String(a.completedAt))),
   };

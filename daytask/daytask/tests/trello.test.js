@@ -41,9 +41,9 @@ test('anything else is just a task name', () => {
   assert.equal(trelloCardUrl('AbCd1234'), 'https://trello.com/c/AbCd1234');
 });
 
-test('filling a task from a card: name, description, link; your own note is kept', () => {
+test('filling a task from a card: name, description, link, always a Work task that doesn\'t repeat; your own note is kept', () => {
   const card = { shortLink: 'AbCd1234', name: '  Fix the login page ', desc: 'Users see a 500.\r\nSteps below.' };
-  assert.deepEqual(fillFromCard({}, card), { title: 'Fix the login page', note: 'Users see a 500.\nSteps below.', trelloCard: 'AbCd1234' });
+  assert.deepEqual(fillFromCard({}, card), { title: 'Fix the login page', note: 'Users see a 500.\nSteps below.', trelloCard: 'AbCd1234', context: 'work', repeat: null });
   assert.equal(fillFromCard({ note: 'Ask Sam' }, card).note, 'Ask Sam\n\nUsers see a 500.\nSteps below.');
   // Filling again from the same card doesn't repeat the description.
   const once = fillFromCard({ note: 'Ask Sam' }, card).note;
@@ -101,15 +101,18 @@ test('Work view: tasks linked to a Trello card get their own block after Daily, 
     t('report', { sortKey: 1000 }),
     t('card-late', { trelloCard: 'AbCd1234', sortKey: 3000, dueDate: '2026-11-20' }), // overdue: stays in the block, in your order
     t('card-now', { trelloCard: 'QwEr5678', sortKey: 2000 }),
-    t('card-home', { trelloCard: 'ZxCv9012', context: 'home', sortKey: 500 }),      // a Home task: stays in Home
+    t('card-home', { trelloCard: 'ZxCv9012', context: 'home', sortKey: 500 }),      // saved in Home before the Work-only rule: in the block anyway
+    t('card-app', { trelloCard: 'MnBv2468', context: 'app', sortKey: 600 }),        // the same for App
+    t('house', { context: 'home', sortKey: 700 }),
     t('card-daily', { trelloCard: 'PoIu3456', sortKey: 100, repeat: { days: 'all' } }), // daily: stays in Daily
     t('card-done', { trelloCard: 'LkJh7890', sortKey: 50, completedAt: '2026-12-08T09:00:00Z', completedOn: '2026-12-08' }),
     t('old-work', { sortKey: 4000, dueDate: '2026-11-01' }),                         // carried over: pinned in the regular list
   ];
   const v = buildTodayView(tasks, st);
-  assert.deepEqual(v.trelloWork.map((x) => x.id), ['card-now', 'card-late']);
+  assert.deepEqual(v.trelloWork.map((x) => x.id), ['card-home', 'card-app', 'card-now', 'card-late']);
   assert.deepEqual(v.work.map((x) => x.id), ['old-work', 'report']);
-  assert.deepEqual(v.home.map((x) => x.id), ['card-home']);
+  assert.deepEqual(v.home.map((x) => x.id), ['house']);
+  assert.deepEqual(v.app.map((x) => x.id), []);
   assert.deepEqual(v.dailyWork.map((x) => x.id), ['card-daily']);
   assert.deepEqual(v.done.map((x) => x.id), ['card-done']);
   // No linked tasks: no block.

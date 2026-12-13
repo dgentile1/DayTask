@@ -27,7 +27,8 @@ const clean = (s) => String(s ?? '').replace(/\r\n?/g, '\n').trim();
 /**
  * The changes that fill a task from a card: the card's name as the title, its description as the
  * note, and the link. A note you already wrote is kept, with the card's description under it
- * (once: filling again from the same card doesn't repeat it).
+ * (once: filling again from the same card doesn't repeat it). Trello tasks are always Work tasks
+ * that don't repeat: they live in Work's Trello block.
  * @param {{note?: string}} task  the task as it is (or {} for a new one)
  * @param {{shortLink: string, name: string, desc?: string}} card
  */
@@ -35,7 +36,7 @@ export function fillFromCard(task, card) {
   const mine = clean(task?.note);
   const desc = clean(card.desc);
   const note = !desc || mine.includes(desc) ? mine : mine ? `${mine}\n\n${desc}` : desc;
-  return { title: clean(card.name).slice(0, 500) || 'Trello card', note: note.slice(0, 10000), trelloCard: card.shortLink };
+  return { title: clean(card.name).slice(0, 500) || 'Trello card', note: note.slice(0, 10000), trelloCard: card.shortLink, context: 'work', repeat: null };
 }
 
 /**

@@ -900,10 +900,10 @@ function wireAddForm() {
       title,
       status: state.addStatus ? cleanStatus(form.elements.status.value) : null,
       note: form.elements.note.value.trim(),
-      dueDate: state.addDaily ? null : form.elements.due.value || null,
-      repeat: state.addDaily ? defaultRepeat(state.addCtx) : null,
+      dueDate: state.addDaily && !cardRef ? null : form.elements.due.value || null,
+      repeat: state.addDaily ? defaultRepeat(state.addCtx) : null, // (a card link: none, set below)
       // Starts: only on the Calendar tab, only for a future day (today or earlier = on the list now).
-      startDate: !state.addDaily && state.view === 'calendar' && form.elements.start.value > state.sched.today ? form.elements.start.value : null,
+      startDate: (!state.addDaily || cardRef) && state.view === 'calendar' && form.elements.start.value > state.sched.today ? form.elements.start.value : null,
       priority: state.addPrio,
       context: state.addCtx,
     };
@@ -922,9 +922,9 @@ function wireAddForm() {
         if (!card) { if (!form.elements.title.value) form.elements.title.value = title; return; } // keep the link to try again
         const already = state.tasks.find((x) => x.trelloCard === card.shortLink && !x.completedAt);
         if (already) { state.expandedId = already.id; render(); toast(`Already a task: ${already.title}`); return; }
-        Object.assign(fields, fillFromCard({ note: fields.note }, card));
+        Object.assign(fields, fillFromCard({ note: fields.note }, card)); // always Work, never Daily
         const t = await addTask(fields);
-        toast(`Added from Trello: ${t.title}`);
+        toast(`Added to Work from Trello: ${t.title}`);
         return;
       }
       const t = await addTask(fields);
@@ -1037,16 +1037,16 @@ function editor(t) {
       <label>Note<textarea data-field="note" rows="3" placeholder="Context, links, who asked">${esc(t.note)}</textarea></label>
       ${t.trelloCard ? trelloLine(t) : ''}
       <div class="line">
-        ${!listHasDaily(t.context, cats()) && !isDaily(t) ? '' : `<label>Repeats<select data-repeat>
+        ${(!listHasDaily(t.context, cats()) || t.trelloCard) && !isDaily(t) ? '' : `<label>Repeats<select data-repeat>
           <option value=""${!isDaily(t) ? ' selected' : ''}>Doesn't repeat</option>
           <option value="all"${isDaily(t) && t.repeat.days === 'all' ? ' selected' : ''}>Every day (Daily)</option>
           <option value="work"${isDaily(t) && t.repeat.days === 'work' ? ' selected' : ''}>Work days only (Daily)</option>
         </select></label>`}
         ${isDaily(t) ? '' : `<label>Starts (optional)${dateField(`<input type="date" data-field="startDate" value="${esc(t.startDate || '')}" title="The day it joins your Tasks list">`, t.startDate)}</label>
         <label>Due (optional)${dateField(`<input type="date" data-field="dueDate" value="${esc(t.dueDate || '')}">`, t.dueDate)}</label>`}
-        <div class="seg" role="group" aria-label="List">
+        ${t.trelloCard ? '' : `<div class="seg" role="group" aria-label="List">
           ${allContexts(cats()).map((c) => `<button data-act="ctx" data-val="${esc(c)}" ${pressed(t.context, c)}>${esc(ctxName(c))}</button>`).join('')}
-        </div>
+        </div>`}
         <div class="seg" role="group" aria-label="Priority">
           <button data-act="prio" data-val="normal" ${pressed(t.priority, 'normal')}>Normal</button>
           <button data-act="prio" data-val="high" ${pressed(t.priority, 'high')}>High</button>
@@ -1970,7 +1970,9 @@ function wireView() {
       case 'pin': host.toggleTopMost(); break;
       case 'expand': state.expandedId = state.expandedId === id ? null : id; render(); break;
       case 'collapse': state.expandedId = null; render(); break;
-      case 'classify': case 'ctx': guarded(() => patchTask(id, { context: btn.dataset.val })); break;
+      case 'classify': case 'ctx':
+        if (find(id)?.trelloCard) break; // Trello tasks stay in Work
+        guarded(() => patchTask(id, { context: btn.dataset.val })); break;
       case 'prio': guarded(() => patchTask(id, { priority: btn.dataset.val })); break;
       case 'delete': guarded(() => removeTask(id)); break;
       case 'trello-open': { // the link opens the card; this only says today's time, to enter there
@@ -3363,9 +3365,9 @@ async function fillTaskFromTrello(id, ref) {
   const card = await getTrelloCard(ref);
   const t = find(id);
   if (!card || !t) return;
-  const before = { title: t.title, note: t.note, trelloCard: t.trelloCard ?? null };
+  const before = { title: t.title, note: t.note, trelloCard: t.trelloCard ?? null, context: t.context, repeat: t.repeat ?? null };
   await guarded(() => patchTask(id, fillFromCard(t, card)));
-  toast(`Filled from Trello: ${find(id)?.title ?? card.name}`, { label: 'Undo', run: () => guarded(() => patchTask(id, before)) });
+  toast(`Filled from Trello${before.context !== 'work' ? ' and moved to Work' : ''}: ${find(id)?.title ?? card.name}`, { label: 'Undo', run: () => guarded(() => patchTask(id, before)) });
 }
 
 // ---------------------------------------------------------------- Skylight import
