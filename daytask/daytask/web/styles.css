@@ -194,8 +194,21 @@ ul.tasks { list-style: none; margin: 0; padding: 0; }
 .editor .line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .editor .line.end { justify-content: space-between; }
 .trello-line { font-size: .9rem; }
-.trello-line .trello-card { color: var(--work-text); text-underline-offset: 3px; }
-.trello-line .trello-sent { color: var(--muted); font-size: .85rem; }
+.trello-line .trello-card { color: var(--ink); text-decoration: none; }
+.trello-line .trello-today { color: var(--muted); font-variant-numeric: tabular-nums; }
+.trello-open {
+  flex: none; align-self: flex-start; margin-top: 1px; border: 1px solid var(--line); background: var(--surface); color: var(--muted);
+  border-radius: 999px; padding: 1px 8px; font-size: .78rem; text-decoration: none; white-space: nowrap;
+}
+.trello-open:hover { color: var(--ink); border-color: var(--ink); }
+/* The "Trello" under a linked task's name is for phones, where the row's button is just ↗ to leave room for the name. */
+.meta .trello-src { display: none; }
+@media (max-width: 480px) {
+  .trello-open .to-name { display: none; }
+  .meta .trello-src { display: inline; }
+  .trello-list .meta .trello-src { display: none; } /* in the Trello block the heading already says so */
+  .task .row .title-btn { min-width: 6em; } /* the name keeps room to read; a status shortens (…) instead */
+}
 .danger { background: none; border: 1px solid var(--danger); color: var(--danger); border-radius: var(--radius); padding: 5px 12px; }
 .plain { background: none; border: 1px solid var(--line); border-radius: var(--radius); padding: 5px 12px; }
 
@@ -482,10 +495,12 @@ ul.subtasks { list-style: none; margin: -4px 0 0; padding: 0 12px 8px 66px; disp
 .daily-head .count { color: var(--muted); font-weight: 400; font-size: .82rem; }
 .task.is-daily { border-left-color: var(--daily); }
 
-/* Skylight tasks: their own block in Home, between Daily and the rest */
-.sky-block { margin-bottom: 8px; }
-.sky-head { margin: 0 14px 4px; font-size: .9rem; color: var(--home-text); display: flex; align-items: baseline; gap: 8px; }
-.sky-head .count { color: var(--muted); font-weight: 400; font-size: .82rem; }
+/* Task blocks between Daily and the rest: Skylight in Home, Trello in Work */
+.sky-block, .trello-block { margin-bottom: 8px; }
+.sky-head, .trello-head { margin: 0 14px 4px; font-size: .9rem; display: flex; align-items: baseline; gap: 8px; }
+.sky-head { color: var(--home-text); }
+.trello-head { color: var(--work-text); }
+.sky-head .count, .trello-head .count { color: var(--muted); font-weight: 400; font-size: .82rem; }
 .task.daily-done .title-btn .t { text-decoration: line-through; color: var(--muted); }
 .meta .daily-days { color: var(--daily-text); }
 .toggle.daily-toggle[aria-pressed="true"] { background: var(--daily); border-color: var(--daily); color: var(--on-daily); }

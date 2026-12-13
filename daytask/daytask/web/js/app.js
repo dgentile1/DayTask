@@ -16,7 +16,7 @@ import { renderMarkdown } from './core/markdown.js';
 import { GranolaMcp, registerClient, startDeviceSignIn, waitForApproval, refreshSignIn, revokeSignIn, runGranolaSync, granolaLoginStore, withGranolaLock } from './integrations/granola/mcp.js';
 import { runSkylightImport, planSkylightSync, syncFingerprintsToCheck, titleFingerprint, noteFingerprint, splitSkylightNote } from './integrations/skylight/importer.js';
 import { createSkylightPusher, skylightChoreRef, tasksDoneInSkylight, tasksReopenedInSkylight, doneFingerprint } from './integrations/skylight/push.js';
-import { parseTrelloCardUrl, trelloCardUrl, fillFromCard, cardDaySeconds, formatEverhour } from './integrations/trello/trello.js';
+import { parseTrelloCardUrl, trelloCardUrl, fillFromCard, cardDaySeconds, formatHm } from './integrations/trello/trello.js';
 import { host } from './host.js';
 import { WEB_VERSION } from './version.js';
 import { applyTheme, applyCachedTheme, activeTheme, onThemeChange } from './theme.js';
@@ -67,8 +67,6 @@ const state = {
   // manage: the page's "Granola account" panel is open.
   granola: { connected: false, plan: null, email: null, syncing: false, done: 0, total: 0, added: 0, lastSync: null, error: null, limited: false, signIn: null, manage: false },
   skylightBusy: false,
-  trelloBusy: null,     // id of the task whose time is being sent to Everhour
-  trelloSent: {},       // { taskId: { day, seconds } }: the last upload from this device, shown beside the button
   skylightResult: null, // { added, skipped, warnings, people, lists } from the last Skylight pull
   skylightError: null,  // last Skylight pull's error, shown in a red box above the due-soon list until closed
   skylightPushError: null, // last failed check-off in Skylight, shown the same way
@@ -92,7 +90,7 @@ try { localStorage.removeItem('daytask.foldedSubtasks'); } catch { /* the old pe
 // Which Today sections (work / home / app) are collapsed, and the mode they were last set for. Per device.
 // Each time the app opens they're reset (see foldListsOnOpen), and again whenever Work and Home swap.
 const SECTIONS_KEY = 'daytask.collapsedSections';
-const COLLAPSIBLE = ['work', 'home', 'app', 'skylight']; // 'skylight': the Skylight block inside Home
+const COLLAPSIBLE = ['work', 'home', 'app', 'skylight', 'trello']; // 'skylight' / 'trello': the blocks inside Home / Work
 const isCollapsibleKey = (k) => COLLAPSIBLE.includes(k) || /^c-[a-z0-9]{4,16}$/.test(k); // plus your own lists
 const sectionState = (() => {
   try {
@@ -939,7 +937,7 @@ function wireAddForm() {
 }
 
 // ---------------------------------------------------------------- task rows
-function taskRow(t, { drag = true, showDate = false, showContext = false, grouped = false, dailyDay = null, skylight = false } = {}) {
+function taskRow(t, { drag = true, showDate = false, showContext = false, grouped = false, dailyDay = null, block = null } = {}) {
   const daily = isDaily(t);
   // On the Calendar, a daily task on a day other than today can't be checked off from there.
   const otherDay = daily && dailyDay && dailyDay !== state.sched.today;
@@ -964,7 +962,7 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
   }
   if (t.source === 'granola') meta.push('<span class="src">Granola</span>');
   if (t.source === 'skylight') meta.push('<span class="src">Skylight</span>');
-  if (t.trelloCard) meta.push('<span class="src">Trello</span>');
+  if (t.trelloCard) meta.push('<span class="src trello-src">Trello</span>'); // phones only: the row's ↗ button is just the arrow there
   if (t.note && state.expandedId !== t.id) meta.push('<span>Note</span>');
   const open = state.expandedId === t.id;
   const subs = daily ? dailySubtasks(t, otherDay ? dailyDay : state.sched.today) : (t.subtasks || []); // fresh on other days
@@ -976,7 +974,7 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
   const hiddenCount = live.length - shown.length;
   const showSubs = shown.length && !open && !t.completedAt && !dailyDone;
   return `
-  <li class="task ${ctx}${live.length ? ' has-subs' : ''}${t.completedAt ? ' done' : ''}${daily ? ' is-daily' : ''}${dailyDone ? ' daily-done' : ''}${drag ? '' : ' no-drag'}${carry.carried && !skylight ? ' is-carried' : ''}" data-id="${esc(t.id)}" data-group="${esc(daily ? 'daily' : skylight ? 'skylight' : dragGroup(t, state.sched))}">
+  <li class="task ${ctx}${live.length ? ' has-subs' : ''}${t.completedAt ? ' done' : ''}${daily ? ' is-daily' : ''}${dailyDone ? ' daily-done' : ''}${drag ? '' : ' no-drag'}${carry.carried && !block ? ' is-carried' : ''}" data-id="${esc(t.id)}" data-group="${esc(daily ? 'daily' : block || dragGroup(t, state.sched))}">
     <div class="row">
       ${drag ? '<span class="drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span>' : ''}
       <input type="checkbox" class="check" data-act="done" ${t.completedAt || dailyDone ? 'checked' : ''}${otherDay ? ' disabled title="Daily tasks are checked off on the day"' : ''} aria-label="Mark ${esc(t.title)} done${daily ? ' for today' : ''}">
@@ -985,6 +983,8 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
         ${meta.length ? `<span class="meta">${meta.join('')}</span>` : ''}
       </button>
       ${!t.completedAt && !dailyDone && !otherDay && timers ? timerButton(t) : ''}
+      ${t.trelloCard ? `<a class="trello-open" data-act="trello-open" href="${esc(trelloCardUrl(t.trelloCard))}" target="_blank" rel="noopener"
+        aria-label="Open the Trello card for ${esc(t.title)}" title="Open the Trello card"><span class="to-name">Trello </span>↗</a>` : ''}
       ${t.status ? `<button class="status-pill" data-act="edit-status" title="Status: ${esc(t.status)} (tap to change)">${esc(t.status)}</button>` : ''}
       ${prog.total ? `<button class="sub-toggle${prog.allDone ? ' all-done' : ''}" data-act="toggle-subs"
         ${!open && !t.completedAt && !dailyDone && !unfolded && hiddenCount ? `data-more="+${hiddenCount}"` : ''}
@@ -1098,28 +1098,37 @@ function editor(t) {
     </div>`;
 }
 
-/** In a linked task's editor: the card, the Everhour upload button and Unlink. */
+/** In a linked task's editor: open the card, today's time on the task (to enter on the card), and Unlink. */
 function trelloLine(t) {
-  const today = state.sched.today;
-  const secs = cardDaySeconds(state.entries, t.id, today, new Date(), tz());
-  const busy = state.trelloBusy === t.id;
-  const sent = state.trelloSent[t.id]?.day === today ? state.trelloSent[t.id] : null;
-  const label = busy ? 'Uploading…' : sent ? 'Upload again' : "Upload today's time";
+  const secs = cardDaySeconds(state.entries, t.id, state.sched.today, new Date(), tz());
   const running = runningEntries(state.entries).some((r) => r.taskId === t.id);
-  const tip = secs
-    ? `Sets your Everhour time on this card for ${formatDay(today)} to the time tracked today on this task and its subtasks${running ? ' (the running timer counts up to the moment you press)' : ''}. Uploading again replaces it.`
-    : 'No time tracked on this task today';
   return `
       <div class="line trello-line">
-        <a class="trello-card" href="${esc(trelloCardUrl(t.trelloCard))}" target="_blank" rel="noopener">Trello card ↗</a>
-        <button class="plain" data-act="trello-upload" title="${esc(tip)}" ${busy || !secs ? 'disabled' : ''}>${esc(label)}${secs && !running ? ` (${esc(formatEverhour(secs))})` : ''}</button>
-        ${sent ? `<span class="trello-sent">Sent ${esc(formatEverhour(sent.seconds))} to Everhour</span>` : ''}
+        <a class="plain trello-card" data-act="trello-open" href="${esc(trelloCardUrl(t.trelloCard))}" target="_blank" rel="noopener">Open Trello card ↗</a>
+        ${secs ? `<span class="trello-today" title="Time tracked today on this task and its subtasks, to enter on the card">Today: ${esc(formatHm(secs))}${running ? ' so far' : ''}</span>` : ''}
         <button class="link" data-act="trello-unlink" title="Stop linking this task to the Trello card">Unlink</button>
       </div>`;
 }
 
-function section(key, title, tasks, { secondary = false, emptyText = null, sortable = true, daily = [], dailyDone = 0, dailyDay = null, collapsible = false, skylight = [] } = {}) {
-  if (!tasks.length && !daily.length && !skylight.length && !emptyText) return '';
+/**
+ * A block of tasks inside a list, right after Daily (Skylight in Home, Trello in Work): only drawn when it
+ * has tasks, reordered among themselves, and folds up on its own (remembered on this device, the same on
+ * Tasks and the Calendar). Overdue ones stay in it rather than being pinned with the list's carried-over tasks.
+ */
+function taskBlock(name, cls, label, key, tasks) {
+  if (!tasks.length) return '';
+  const folded = sectionState.collapsed.has(name);
+  const id = `${cls}-list-${key}`;
+  return `
+    <div class="${cls}-block${folded ? ' collapsed' : ''}">
+      <h3 class="${cls}-head"><button class="section-toggle" data-act="toggle-section" data-section="${name}" aria-expanded="${!folded}" aria-controls="${esc(id)}">
+        <span class="chev" aria-hidden="true">▾</span><span>${esc(label)}</span> <span class="count">${tasks.length}</span></button></h3>
+      <ul class="tasks sortable ${cls}-list" id="${esc(id)}" data-list="${name}-${esc(key)}"${folded ? ' hidden' : ''}>${tasks.map((t) => taskRow(t, { drag: true, block: name })).join('')}</ul>
+    </div>`;
+}
+
+function section(key, title, tasks, { secondary = false, emptyText = null, sortable = true, daily = [], dailyDone = 0, dailyDay = null, collapsible = false, skylight = [], trello = [] } = {}) {
+  if (!tasks.length && !daily.length && !skylight.length && !trello.length && !emptyText) return '';
   // Daily tasks: their own block at the top of the list, only once there's at least one.
   const dailyBlock = daily.length ? `
     <div class="daily-block">
@@ -1127,21 +1136,12 @@ function section(key, title, tasks, { secondary = false, emptyText = null, sorta
         ? `${dailyDone} of ${daily.length} done today` : `${daily.length} daily`}</span></h3>
       <ul class="tasks sortable daily-list" data-list="daily-${key}">${daily.map((t) => taskRow(t, { drag: true, dailyDay })).join('')}</ul>
     </div>` : '';
-  // Skylight tasks (Home): their own block right after Daily, reordered among themselves.
-  // It folds up on its own (remembered on this device, the same on Tasks and the Calendar).
-  const skyFolded = sectionState.collapsed.has('skylight');
-  const skyBlock = skylight.length ? `
-    <div class="sky-block${skyFolded ? ' collapsed' : ''}">
-      <h3 class="sky-head"><button class="section-toggle" data-act="toggle-section" data-section="skylight" aria-expanded="${!skyFolded}" aria-controls="sky-list-${esc(key)}">
-        <span class="chev" aria-hidden="true">▾</span><span>Skylight</span> <span class="count">${skylight.length}</span></button></h3>
-      <ul class="tasks sortable sky-list" id="sky-list-${esc(key)}" data-list="skylight-${key}"${skyFolded ? ' hidden' : ''}>${skylight.map((t) => taskRow(t, { drag: true, skylight: true })).join('')}</ul>
-    </div>` : '';
-  const blocks = dailyBlock + skyBlock;
-  const hasBlocks = daily.length || skylight.length;
+  const blocks = dailyBlock + taskBlock('skylight', 'sky', 'Skylight', key, skylight) + taskBlock('trello', 'trello', 'Trello', key, trello);
+  const hasBlocks = daily.length || skylight.length || trello.length;
   // Today's Work, Home and App lists fold up under their heading; the count stays visible.
   if (collapsible) {
     const isCollapsed = sectionState.collapsed.has(key);
-    const count = tasks.length + daily.length + skylight.length;
+    const count = tasks.length + daily.length + skylight.length + trello.length;
     const head = `<h2><button class="section-toggle" data-act="toggle-section" data-section="${esc(key)}" aria-expanded="${!isCollapsed}" aria-controls="section-${esc(key)}">
       <span class="chev" aria-hidden="true">▾</span><span class="section-title${/^c-/.test(key) ? ` ctx-${esc(key)}` : ''}">${esc(title)}</span> <span class="count">${count || ''}</span></button></h2>`;
     if (isCollapsed) return `<section class="section collapsed${secondary ? ' secondary' : ''}">${head}<div id="section-${esc(key)}" hidden></div></section>`;
@@ -1227,7 +1227,7 @@ function todayHtml() {
       continue;
     }
     const daily = key === 'work' ? v.dailyWork : v.dailyHome;
-    const opts = { daily, dailyDone: v.dailyDone(daily), collapsible: true, skylight: key === 'home' ? v.skylightHome : [] };
+    const opts = { daily, dailyDone: v.dailyDone(daily), collapsible: true, skylight: key === 'home' ? v.skylightHome : [], trello: key === 'work' ? v.trelloWork : [] };
     if (primary) parts.push(section(key, label, list, { ...opts, emptyText: key === 'work' ? 'No work tasks left today.' : 'Nothing on the home list.' }));
     // "for the next work day" only once today's work is over (or on a day off), not before work starts.
     else parts.push(section(key, key === 'work' && (state.sched.workDayOver || !state.sched.isWorkday) ? 'Work, for the next work day' : label, list, { ...opts, secondary: true }));
@@ -1280,7 +1280,7 @@ function calendarHtml() {
   const v = buildTodayView(tasksForDay(state.tasks, c.selected, dayOpts), state.sched, { includeNotStarted: true, categories: cats() });
   const dayDaily = dailyForDay(state.tasks, c.selected, dailyOpts);
   const isToday = c.selected === state.sched.today;
-  const total = v.order.reduce((sum, key) => sum + v[key].length, v.unsorted.length) + dayDaily.length + v.skylightHome.length;
+  const total = v.order.reduce((sum, key) => sum + v[key].length, v.unsorted.length) + dayDaily.length + v.skylightHome.length + v.trelloWork.length;
   const lists = [section('cal-none', 'Needs sorting', v.unsorted)];
   const dailyKey = (t) => (knownCtx(t.context) && t.context !== 'app' ? t.context : 'home'); // a daily task's list on the Calendar
   for (const key of v.order) {
@@ -1290,6 +1290,7 @@ function calendarHtml() {
       dailyDone: isToday ? daily.filter((t) => dailyDoneToday(t, state.sched.today)).length : 0,
       dailyDay: c.selected,
       skylight: key === 'home' ? v.skylightHome : [],
+      trello: key === 'work' ? v.trelloWork : [],
     }));
   }
   const pressed = (m) => `aria-pressed="${mode === m}"`;
@@ -1972,7 +1973,11 @@ function wireView() {
       case 'classify': case 'ctx': guarded(() => patchTask(id, { context: btn.dataset.val })); break;
       case 'prio': guarded(() => patchTask(id, { priority: btn.dataset.val })); break;
       case 'delete': guarded(() => removeTask(id)); break;
-      case 'trello-upload': uploadTrelloTime(id); break;
+      case 'trello-open': { // the link opens the card; this only says today's time, to enter there
+        const secs = id ? cardDaySeconds(state.entries, id, state.sched.today, new Date(), tz()) : 0;
+        if (secs) toast(`Today on this task: ${formatHm(secs)}`);
+        break;
+      }
       case 'trello-unlink': {
         const card = find(id)?.trelloCard;
         if (!card) break;
@@ -3341,7 +3346,7 @@ async function doImport(force, payload = null) {
   render();
 }
 
-// ---------------------------------------------------------------- Trello and Everhour
+// ---------------------------------------------------------------- Trello
 /** The card for a pasted link, or null (with a message) when Trello can't be reached or has no such card. */
 async function getTrelloCard(ref) {
   toast('Getting the Trello card…');
@@ -3361,27 +3366,6 @@ async function fillTaskFromTrello(id, ref) {
   const before = { title: t.title, note: t.note, trelloCard: t.trelloCard ?? null };
   await guarded(() => patchTask(id, fillFromCard(t, card)));
   toast(`Filled from Trello: ${find(id)?.title ?? card.name}`, { label: 'Undo', run: () => guarded(() => patchTask(id, before)) });
-}
-
-/** Upload pressed: today's time on the task (and its subtasks) becomes this card's time in Everhour for today. */
-async function uploadTrelloTime(id) {
-  const t = find(id);
-  if (!t?.trelloCard || state.trelloBusy) return;
-  const day = state.sched.today;
-  const seconds = cardDaySeconds(state.entries, id, day, new Date(), tz());
-  if (!seconds) { toast('No time tracked on this task today.'); return; }
-  state.trelloBusy = id;
-  render();
-  try {
-    const res = await store.trelloUploadTime({ card: t.trelloCard, day, seconds });
-    state.trelloSent[id] = { day, seconds: res?.seconds ?? seconds };
-    toast(`Everhour: ${formatEverhour(res?.seconds ?? seconds)} on ${formatDay(day)} for ${res?.name || t.title}`);
-  } catch (err) {
-    toast(`Everhour upload failed: ${err.message}`);
-  } finally {
-    state.trelloBusy = null;
-    render();
-  }
 }
 
 // ---------------------------------------------------------------- Skylight import

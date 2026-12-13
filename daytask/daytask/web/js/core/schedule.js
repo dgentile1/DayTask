@@ -515,6 +515,8 @@ export function buildTodayView(tasks, state, { includeNotStarted = false, catego
   // Skylight tasks in Home: their own block between Daily and the rest, in your order. Overdue ones
   // stay in it (not pinned with Home's carried-over tasks).
   const isSky = (t) => t.source === 'skylight' && t.context === 'home';
+  // Tasks linked to a Trello card in Work: their own block right after Daily, the same way.
+  const isTrello = (t) => !!t.trelloCard && t.context === 'work';
   return {
     startsLater: later.sort((a, b) => a.startDate.localeCompare(b.startDate) || bySortKey(a, b)),
     // Your own lists come after Work and Home (in the order set in Settings); App always comes last.
@@ -525,7 +527,8 @@ export function buildTodayView(tasks, state, { includeNotStarted = false, catego
       : key === 'home' ? daily.filter((t) => ctxOf(t) === 'home' || !ctxOf(t))
         : daily.filter((t) => ctxOf(t) === key)),
     dailyDone: (list) => list.filter((t) => dailyDoneToday(t, state.today)).length,
-    work: listOrder(open.filter((t) => t.context === 'work'), state),
+    work: listOrder(open.filter((t) => t.context === 'work' && !isTrello(t)), state),
+    trelloWork: open.filter(isTrello).sort(bySortKey),
     home: listOrder(open.filter((t) => t.context === 'home' && !isSky(t)), state),
     skylightHome: open.filter(isSky).sort(bySortKey),
     app: listOrder(open.filter((t) => t.context === 'app'), state),

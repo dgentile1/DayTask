@@ -144,9 +144,6 @@ const invokeSkylight = (body) => invokeFunction('skylight', 'Skylight', body);
 /** A Trello card's name and description: { id, shortLink, name, desc, url, closed }. Through the `trello` Edge Function. */
 export const trelloCard = async (card) => (await invokeFunction('trello', 'Trello', { action: 'card', card })).card;
 
-/** Sets your Everhour time on a Trello card for `day` to `seconds` (replacing that day's earlier upload). Returns { ok, task, name, day, seconds }. */
-export const trelloUploadTime = ({ card, day, seconds }) => invokeFunction('trello', 'Trello', { action: 'time', card, day, seconds });
-
 /** Calls one of DayTask's Edge Functions. Errors carry the function's own message and `retry` (worth trying again later). */
 async function invokeFunction(name, label, body) {
   const { data, error } = await sb.functions.invoke(name, { body });

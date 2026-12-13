@@ -1,8 +1,9 @@
-// Trello cards and Everhour time for DayTask. Pure functions only (unit-tested in tests/trello.test.js).
+// Trello cards for DayTask. Pure functions only (unit-tested in tests/trello.test.js).
 //
 // A task is linked to a Trello card by the card's short link (the 8 characters after /c/ in its URL),
-// saved in the task's trelloCard field. The card itself is read, and time is sent to Everhour (the
-// Time Tracking Power-Up on the board), by the `trello` Edge Function: the keys stay on the server.
+// saved in the task's trelloCard field. The card is read by the `trello` Edge Function (the Trello
+// token stays on the server). Time isn't sent anywhere: the task's Open button opens the card, and
+// DayTask shows today's time on the task so you can enter it there (the board's time tracking Power-Up).
 import { dayTotals } from '../../core/timer.js';
 
 /**
@@ -46,8 +47,8 @@ export function cardDaySeconds(entries, taskId, day, now, tz) {
   return Object.values(d).filter((t) => t.taskId === taskId).reduce((sum, t) => sum + t.seconds, 0);
 }
 
-/** "1h 25m", "45m", "2h": how the uploaded time reads in messages (Everhour shows it the same way). */
-export function formatEverhour(seconds) {
+/** "1h 25m", "45m", "2h": today's time as you'd type it on the card (rounded to the minute). */
+export function formatHm(seconds) {
   const min = Math.round(Math.max(0, seconds) / 60);
   const h = Math.floor(min / 60), m = min % 60;
   return h && m ? `${h}h ${m}m` : h ? `${h}h` : `${m}m`;

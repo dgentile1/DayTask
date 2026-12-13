@@ -1,12 +1,11 @@
-// Trello link: pasted card URLs, filling a task from a card, the day's time per task, and the
-// `trello` Edge Function's calls to Trello and Everhour (against fake servers).
-// The Everhour calls follow its API reference (developers.everhour.com, Dec 2026); they haven't
-// been run against the real services while building (see README "Trello").
+// Trello link: pasted card URLs, filling a task from a card, the day's time per task (shown to enter
+// on the card), and the `trello` Edge Function's call to Trello (against a fake Trello).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTrelloCardUrl, trelloCardUrl, fillFromCard, cardDaySeconds, formatEverhour } from '../web/js/integrations/trello/trello.js';
-import { fetchCard, uploadDayTime, checkCardRef } from '../supabase/functions/trello/trello.js';
+import { parseTrelloCardUrl, trelloCardUrl, fillFromCard, cardDaySeconds, formatHm } from '../web/js/integrations/trello/trello.js';
+import { fetchCard, checkCardRef } from '../supabase/functions/trello/trello.js';
 import { startTimer, stopTimer, setDayTotal, applyChanges } from '../web/js/core/timer.js';
+import { buildTodayView, scheduleState, normalizeSettings } from '../web/js/core/schedule.js';
 
 const TZ = 'America/Chicago';
 const cst = (d, hhmm) => new Date(`${d}T${hhmm}:00-06:00`);
@@ -95,51 +94,57 @@ test('a timer running past midnight: each day gets its own part', () => {
   assert.equal(cardDaySeconds(e, 'A', '2026-12-09', now, TZ), 20 * 60);
 });
 
-test('time reads like Everhour shows it', () => {
-  assert.equal(formatEverhour(85 * 60), '1h 25m');
-  assert.equal(formatEverhour(45 * 60), '45m');
-  assert.equal(formatEverhour(7200), '2h');
-  assert.equal(formatEverhour(29), '0m');
-  assert.equal(formatEverhour(-5), '0m');
+test('Work view: tasks linked to a Trello card get their own block after Daily, only when there are some', () => {
+  const st = scheduleState(new Date('2026-12-08T10:00:00-06:00'), normalizeSettings({ timezone: 'America/Chicago' })); // Tue, work hours
+  const t = (id, extra) => ({ id, title: id, context: 'work', sortKey: 0, createdAt: '2026-11-01T12:00:00Z', subtasks: [], ...extra });
+  const tasks = [
+    t('report', { sortKey: 1000 }),
+    t('card-late', { trelloCard: 'AbCd1234', sortKey: 3000, dueDate: '2026-11-20' }), // overdue: stays in the block, in your order
+    t('card-now', { trelloCard: 'QwEr5678', sortKey: 2000 }),
+    t('card-home', { trelloCard: 'ZxCv9012', context: 'home', sortKey: 500 }),      // a Home task: stays in Home
+    t('card-daily', { trelloCard: 'PoIu3456', sortKey: 100, repeat: { days: 'all' } }), // daily: stays in Daily
+    t('card-done', { trelloCard: 'LkJh7890', sortKey: 50, completedAt: '2026-12-08T09:00:00Z', completedOn: '2026-12-08' }),
+    t('old-work', { sortKey: 4000, dueDate: '2026-11-01' }),                         // carried over: pinned in the regular list
+  ];
+  const v = buildTodayView(tasks, st);
+  assert.deepEqual(v.trelloWork.map((x) => x.id), ['card-now', 'card-late']);
+  assert.deepEqual(v.work.map((x) => x.id), ['old-work', 'report']);
+  assert.deepEqual(v.home.map((x) => x.id), ['card-home']);
+  assert.deepEqual(v.dailyWork.map((x) => x.id), ['card-daily']);
+  assert.deepEqual(v.done.map((x) => x.id), ['card-done']);
+  // No linked tasks: no block.
+  assert.deepEqual(buildTodayView(tasks.filter((x) => !x.trelloCard), st).trelloWork, []);
 });
 
-// ---------------------------------------------------------------- the Edge Function's calls
+test("today's time reads the way you'd type it on the card", () => {
+  assert.equal(formatHm(85 * 60), '1h 25m');
+  assert.equal(formatHm(45 * 60), '45m');
+  assert.equal(formatHm(7200), '2h');
+  assert.equal(formatHm(85 * 60 + 31), '1h 26m'); // rounded to the minute
+  assert.equal(formatHm(29), '0m');
+  assert.equal(formatHm(-5), '0m');
+});
 
-const LOGIN = { key: 'k123', token: 't456', everhourKey: 'ev789' };
+// ---------------------------------------------------------------- the Edge Function's call
+
+const LOGIN = { key: 'k123', token: 't456' };
 const CARD = { id: '5f1a2b3c4d5e6f7a8b9c0d1e', shortLink: 'AbCd1234', name: 'Fix the login page', desc: 'Users see a 500.', url: 'https://trello.com/c/AbCd1234/57-fix-the-login-page', closed: false };
 const res = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
 
-/** Fake Trello and Everhour. everhourTasks: Everhour task ids it knows. */
-function fakeServers({ cards = { AbCd1234: CARD, [CARD.id]: CARD }, everhourTasks = [`tr:${CARD.id}`], trelloStatus = null, everhourAuth = 'ev789', timeStatus = 201 } = {}) {
+/** Fake Trello. */
+function fakeServers({ cards = { AbCd1234: CARD, [CARD.id]: CARD }, trelloStatus = null } = {}) {
   const calls = [];
-  const times = {}; // `${task}|${date}` -> seconds (one record per task and day, like Everhour's upsert)
   const fetchImpl = async (url, init = {}) => {
     const u = new URL(url);
     const h = init.headers || {};
-    calls.push({ host: u.host, path: decodeURIComponent(u.pathname), search: u.search, method: init.method || 'GET', headers: h, body: init.body ? JSON.parse(init.body) : null });
-    if (u.host === 'api.trello.com') {
-      if (trelloStatus) return res(trelloStatus, { message: 'nope' });
-      if (h.Authorization !== 'OAuth oauth_consumer_key="k123", oauth_token="t456"') return res(401, 'invalid key');
-      const card = cards[decodeURIComponent(u.pathname).replace('/1/cards/', '')];
-      return card ? res(200, card) : res(404, 'The requested resource was not found.');
-    }
-    if (u.host === 'api.everhour.com') {
-      if (h['X-Api-Key'] !== everhourAuth) return res(401, { code: 401, message: 'Invalid API key' });
-      const path = decodeURIComponent(u.pathname);
-      if (path.startsWith('/tasks/')) {
-        const id = path.slice('/tasks/'.length);
-        return everhourTasks.includes(id) ? res(200, { id, name: 'Fix the login page (Everhour)' }) : res(404, { code: 404, message: 'Task not found' });
-      }
-      if (path === '/time' && init.method === 'POST') {
-        if (timeStatus >= 300) return res(timeStatus, { message: 'Time is locked' });
-        const b = JSON.parse(init.body);
-        times[`${b.task}|${b.date}`] = b.time;
-        return res(201, { id: 1, time: b.time, date: b.date, user: 1304 });
-      }
-    }
-    return res(500, 'unexpected call');
+    calls.push({ host: u.host, path: decodeURIComponent(u.pathname), search: u.search, method: init.method || 'GET', headers: h });
+    if (u.host !== 'api.trello.com') return res(500, 'unexpected call');
+    if (trelloStatus) return res(trelloStatus, { message: 'nope' });
+    if (h.Authorization !== 'OAuth oauth_consumer_key="k123", oauth_token="t456"') return res(401, 'invalid key');
+    const card = cards[decodeURIComponent(u.pathname).replace('/1/cards/', '')];
+    return card ? res(200, card) : res(404, 'The requested resource was not found.');
   };
-  return { fetchImpl, calls, times };
+  return { fetchImpl, calls };
 }
 
 test('reading a card: name and description, keys in a header (not the address)', async () => {
@@ -161,43 +166,4 @@ test('reading a card: plain messages when it goes wrong', async () => {
   for (const bad of ['../members/me', 'AbCd1234/actions', '', 'https://trello.com/c/AbCd1234']) {
     assert.throws(() => checkCardRef(bad), /not a Trello card link/, bad);
   }
-});
-
-test("uploading a day's time: the card's Everhour task gets that day's total", async () => {
-  const f = fakeServers();
-  const out = await uploadDayTime(LOGIN, { card: 'AbCd1234', day: '2026-12-08', seconds: 5100 }, f.fetchImpl);
-  assert.deepEqual(out, { ok: true, task: `tr:${CARD.id}`, name: 'Fix the login page (Everhour)', day: '2026-12-08', seconds: 5100 });
-  const post = f.calls.find((c) => c.path === '/time');
-  assert.equal(post.method, 'POST');
-  assert.deepEqual(post.body, { task: `tr:${CARD.id}`, date: '2026-12-08', time: 5100 });
-  assert.equal(post.headers['X-Api-Key'], 'ev789');
-  assert.equal(f.times[`tr:${CARD.id}|2026-12-08`], 5100);
-});
-
-test('uploading twice the same day replaces the earlier time; another day is its own', async () => {
-  const f = fakeServers();
-  await uploadDayTime(LOGIN, { card: 'AbCd1234', day: '2026-12-08', seconds: 3600 }, f.fetchImpl);
-  await uploadDayTime(LOGIN, { card: 'AbCd1234', day: '2026-12-08', seconds: 5100 }, f.fetchImpl);
-  await uploadDayTime(LOGIN, { card: 'AbCd1234', day: '2026-12-09', seconds: 600 }, f.fetchImpl);
-  assert.deepEqual(f.times, { [`tr:${CARD.id}|2026-12-08`]: 5100, [`tr:${CARD.id}|2026-12-09`]: 600 });
-  // Each upload sends the day's total (not the difference), so Everhour's one record per day ends up right.
-  assert.deepEqual(f.calls.filter((c) => c.path === '/time').map((c) => c.body.time), [3600, 5100, 600]);
-});
-
-test("uploading: Everhour knows the card by its short link instead (fallback)", async () => {
-  const f = fakeServers({ everhourTasks: ['tr:AbCd1234'] });
-  const out = await uploadDayTime(LOGIN, { card: 'AbCd1234', day: '2026-12-08', seconds: 60 }, f.fetchImpl);
-  assert.equal(out.task, 'tr:AbCd1234');
-});
-
-test('uploading: plain messages when it goes wrong', async () => {
-  const up = (over = {}, login = LOGIN, servers = {}) => uploadDayTime(login, { card: 'AbCd1234', day: '2026-12-08', seconds: 600, ...over }, fakeServers(servers).fetchImpl);
-  await assert.rejects(up({}, LOGIN, { everhourTasks: [] }), /Everhour doesn't know the card "Fix the login page" yet/);
-  await assert.rejects(up({}, { ...LOGIN, everhourKey: 'wrong' }), /Everhour refused the API key/);
-  await assert.rejects(up({}, { ...LOGIN, everhourKey: '' }), /EVERHOUR_API_KEY is not set/);
-  await assert.rejects(up({}, LOGIN, { timeStatus: 403 }), /didn't save the time \(403\): Time is locked/);
-  await assert.rejects(up({ day: '12/08/2026' }), /YYYY-MM-DD/);
-  await assert.rejects(up({ seconds: -1 }), /between 0 and 24 hours/);
-  await assert.rejects(up({ seconds: 90000 }), /between 0 and 24 hours/);
-  await assert.rejects(up({ card: 'ZZZZ9999' }), /no such card/);
 });
