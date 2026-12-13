@@ -583,8 +583,7 @@ function render({ force = false } = {}) {
   renderAddForm();
   if (statusMenu.input && (!statusMenu.input.isConnected || !statusMenu.input.offsetParent)) closeStatusMenu(); // its Status box was redrawn or hidden away
   if (!(state.view === 'settings' && settingsDirty && !force)) renderView();
-  const bar = document.querySelector('.topbar');
-  if (bar) document.documentElement.style.setProperty('--topbar-h', `${Math.round(bar.getBoundingClientRect().height)}px`);
+  syncAddPin();
   if (focusAfterRender) { document.querySelector(focusAfterRender)?.focus(); focusAfterRender = null; }
   syncDateClears();
 }
@@ -869,6 +868,53 @@ function renderAddForm() {
   form.elements.due.min = state.sched.today;
   form.elements.start.min = addDays(state.sched.today, 1);
   form.querySelector('.start-pick').hidden = state.view !== 'calendar' || !!state.addDaily;
+}
+
+// Add a task stays under the tabs while the list scrolls (Settings, Tasks). 'compact': once its own
+// space has scrolled up under the tabs it shrinks to the box and Add, and the rest comes back as soon
+// as you type or use it. 'full': all of it stays. 'off': it scrolls away with the list. While it's
+// shrunk, a bottom margin keeps the space it takes in the page the same, so the list doesn't jump.
+let addFullHeight = 0;
+function syncAddPin() {
+  const form = $('#add');
+  const bar = document.querySelector('.topbar');
+  const root = document.documentElement.style;
+  if (!form || !bar) return;
+  const barRect = bar.getBoundingClientRect();
+  root.setProperty('--topbar-h', `${Math.round(barRect.height)}px`);
+  const mode = state.settings.addPinned;
+  const pinned = mode !== 'off' && !form.hidden;
+  form.classList.toggle('pinned', pinned);
+  if (!pinned) {
+    form.classList.remove('compact', 'stuck');
+    form.style.marginBottom = '';
+    root.setProperty('--add-h', '0px');
+    return;
+  }
+  const wasCompact = form.classList.contains('compact');
+  if (!wasCompact) addFullHeight = form.offsetHeight;
+  const spot = $('#add-spot').getBoundingClientRect().top; // where the form sits in the page
+  form.classList.toggle('stuck', spot < barRect.bottom - 0.5);
+  const f = form.elements;
+  const a = document.activeElement;
+  const inUse = !!(f.title.value || f.note.value || f.status.value) || (form.contains(a) && a !== f.title);
+  const compact = mode === 'compact' && !inUse && spot + addFullHeight <= barRect.bottom;
+  if (compact !== wasCompact) form.classList.toggle('compact', compact);
+  form.style.marginBottom = compact ? `${Math.max(0, addFullHeight - form.offsetHeight)}px` : '';
+  root.setProperty('--add-h', `${form.offsetHeight}px`);
+}
+let addPinFrame = 0;
+const queueAddPin = () => { if (!addPinFrame) addPinFrame = requestAnimationFrame(() => { addPinFrame = 0; syncAddPin(); }); };
+function wireAddPin() {
+  const form = $('#add');
+  window.addEventListener('scroll', queueAddPin, { passive: true });
+  window.addEventListener('resize', queueAddPin);
+  for (const ev of ['input', 'focusin', 'focusout', 'submit']) form.addEventListener(ev, queueAddPin);
+  if ('ResizeObserver' in window) {
+    const ro = new ResizeObserver(queueAddPin);
+    ro.observe(document.querySelector('.topbar'));
+    ro.observe(form);
+  }
 }
 
 function wireAddForm() {
@@ -1721,6 +1767,13 @@ function settingsHtml() {
       <label><input type="radio" name="dueBannerStart" value="hidden" ${s.dueBannerStart === 'hidden' ? 'checked' : ''}> Hidden until I press Show</label>
     </fieldset>
     <p class="hint" style="margin:0">Applies the next time you open the app. While it's open, Hide and Show work the same either way.</p>
+    <h2>Add a task</h2>
+    <fieldset class="radio-set">
+      <legend>While you scroll Tasks and Calendar, Add a task</legend>
+      <label><input type="radio" name="addPinned" value="compact" ${s.addPinned === 'compact' ? 'checked' : ''}> Stays at the top, just the box and Add until you start typing</label>
+      <label><input type="radio" name="addPinned" value="full" ${s.addPinned === 'full' ? 'checked' : ''}> Stays at the top, all of it</label>
+      <label><input type="radio" name="addPinned" value="off" ${s.addPinned === 'off' ? 'checked' : ''}> Scrolls away with the list</label>
+    </fieldset>
 `,
     imports: `
     <h2>Names</h2>
@@ -2544,6 +2597,7 @@ function readSettingsForm(form) {
       skylightAutoPull: f.skylightAutoPull.checked,
       dueSoonDays: Number(f.dueSoonDays.value),
       dueBannerStart: f.dueBannerStart.value,
+      addPinned: f.addPinned.value,
       homeOnTopAt: f.homeOnTopAt.value,
       statusList: f.statusList.value.split('\n'), // normalizeSettings tidies, de-duplicates and caps it
       theme: f.theme.value,
@@ -3593,6 +3647,7 @@ async function main() {
   applyCachedTheme();
   onThemeChange(() => { if (state.sched && !$('#app').hidden) renderBand(); });
   wireAddForm();
+  wireAddPin();
   wireView();
   wireStatusMenu();
   for (const b of document.querySelectorAll('.tabs button')) {

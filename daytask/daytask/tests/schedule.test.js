@@ -210,6 +210,12 @@ test('banner start setting', () => {
   assert.equal(normalizeSettings({ dueBannerStart: 'maybe' }).dueBannerStart, 'open');
 });
 
+test('pinned Add a task setting', () => {
+  assert.equal(normalizeSettings({}).addPinned, 'compact');
+  for (const v of ['compact', 'full', 'off']) assert.equal(normalizeSettings({ addPinned: v }).addPinned, v);
+  assert.equal(normalizeSettings({ addPinned: true }).addPinned, 'compact');
+});
+
 test('a task with no due date comes along every day until checked off', async () => {
   const { tasksForDay } = await import('../web/js/core/schedule.js');
   const task = { id: 'n', context: 'work', dueDate: null, createdAt: '2026-11-02T14:00:00Z', sortKey: 1 };

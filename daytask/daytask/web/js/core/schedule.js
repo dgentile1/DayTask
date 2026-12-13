@@ -19,6 +19,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   calendarMode: 'due-only',  // 'due-only' | 'until-due'
   theme: 'auto',             // 'auto' (follow the device) | 'light' | 'dark'
   dueBannerStart: 'open',    // due-soon banner when the app opens: 'open' | 'hidden' (until Show)
+  addPinned: 'compact',      // Add a task while scrolling: 'compact' (pinned, just the box and Add until you type)
+                             // | 'full' (pinned, all of it) | 'off' (scrolls away with the list)
   statusList: [...COMMON_STATUSES], // the statuses offered first in every Status box; empty = only ones in use
   extendPromptMinutes: 15,   // "Extend day" button appears this long before work ends
   extendAfterMinutes: 0,     // ...and stays up this long after work ends; when it goes, lists switch to Home
@@ -71,6 +73,7 @@ export function normalizeSettings(raw = {}) {
   if (!['due-only', 'until-due'].includes(s.calendarMode)) s.calendarMode = DEFAULT_SETTINGS.calendarMode;
   if (!['auto', 'light', 'dark'].includes(s.theme)) s.theme = DEFAULT_SETTINGS.theme;
   if (!['open', 'hidden'].includes(s.dueBannerStart)) s.dueBannerStart = DEFAULT_SETTINGS.dueBannerStart;
+  if (!['compact', 'full', 'off'].includes(s.addPinned)) s.addPinned = DEFAULT_SETTINGS.addPinned;
   if (!['button', 'workEnd'].includes(s.homeOnTopAt)) s.homeOnTopAt = DEFAULT_SETTINGS.homeOnTopAt;
   // An empty list is a choice (offer only the statuses in use), so only a missing one falls back.
   s.statusList = normalizeStatusList(Array.isArray(s.statusList) ? s.statusList : DEFAULT_SETTINGS.statusList);

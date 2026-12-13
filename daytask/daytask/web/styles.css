@@ -618,6 +618,13 @@ body::before {
 body.mode-home::before { background: var(--home); }
 /* Jumping to a task or a field lands below the pinned bar, not under it */
 html { scroll-padding-top: calc(env(safe-area-inset-top, 0px) + var(--topbar-h, 112px) + 8px); }
+/* Add a task pinned under the tabs (Settings, Tasks). Compact: just the box and Add until you type. */
+.add.pinned { position: sticky; top: calc(env(safe-area-inset-top, 0px) + var(--topbar-h, 112px)); z-index: 29; }
+.add.pinned.stuck { box-shadow: 0 2px 8px rgb(0 0 0 / .08); }
+.add.compact .add-opts, .add.compact textarea[name=note], .add.compact .add-status { display: none; }
+/* Jumps in the list land below it, as for the bar above. (Not in the scroll-padding above: then focusing the
+   Add box itself would scroll the page to "reveal" it.) --add-h is 0 when it isn't pinned. */
+#view * { scroll-margin-top: var(--add-h, 0px); }
 
 /* App list */
 .task.ctx-app { border-left-color: var(--app); }
