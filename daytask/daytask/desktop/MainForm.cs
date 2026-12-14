@@ -191,6 +191,17 @@ internal sealed class MainForm : Form
                 return;
             }
 
+            // Moved or resized. If that was Snap, the width cap may have left the window centred
+            // in its zone; put it back against the edge it was snapped to. After this message,
+            // not during it, so it applies to where Windows finally put the window.
+            case WindowScaling.WmWindowPosChanged:
+            {
+                base.WndProc(ref m);
+                if (IsHandleCreated && WindowState == FormWindowState.Normal)
+                    BeginInvoke(() => { if (!IsDisposed) WindowScaling.KeepSnappedAtEdge(Handle); });
+                return;
+            }
+
             default:
                 base.WndProc(ref m);
                 return;

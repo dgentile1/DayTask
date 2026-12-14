@@ -17,6 +17,10 @@ internal static class WindowScaling
 {
     public const int WmDpiChanged = 0x02E0;
     public const int WmGetMinMaxInfo = 0x0024;
+    public const int WmWindowPosChanged = 0x0047;
+
+    private const int DwmwaExtendedFrameBounds = 9; // the visible frame, without the invisible resize border
+    private const int SwpNoSize = 0x0001, SwpNoZOrder = 0x0004, SwpNoActivate = 0x0010;
 
     private const int MonitorDefaultToNearest = 2;
     private const int EffectiveDpi = 0; // MDT_EFFECTIVE_DPI: what the user picked in Display settings
@@ -51,6 +55,46 @@ internal static class WindowScaling
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool AdjustWindowRectExForDpi(ref Rect rect, int style, bool hasMenu, int exStyle, int dpi);
     [DllImport("Shcore.dll")] private static extern int GetDpiForMonitor(IntPtr monitor, int type, out int dpiX, out int dpiY);
+    [DllImport("user32.dll")] private static extern bool IsWindowArranged(IntPtr window); // Windows 10 1903 and later
+    [DllImport("user32.dll")] private static extern int GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, int flags);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out Rect value, int size);
+
+    /// <summary>
+    /// Snap fits a window to a zone (half the screen, a quarter, a column of a snap layout), but
+    /// one that may not be that wide — DayTask's width cap — is left at the zone's left edge.
+    /// Snapped right, that is the middle of the screen, so the window seems to jump away from the
+    /// edge it was dragged to. Once Windows has snapped the window, move it sideways against the
+    /// screen edge on that side. A zone in the middle (the centre column of a three-column layout)
+    /// is left alone: it has no edge to go to.
+    /// </summary>
+    public static void KeepSnappedAtEdge(IntPtr window)
+    {
+        if (!IsSnapped(window) || !GetWindowRect(window, out var outer)) return;
+        // Line up the visible frame, not the window rectangle: that has an invisible resize border
+        // a few pixels wide on each side, which would leave a gap at the edge.
+        var visible = DwmGetWindowAttribute(window, DwmwaExtendedFrameBounds, out var frame, Marshal.SizeOf<Rect>()) == 0
+            ? frame : outer;
+        // Windows lines the window up with the zone's left edge, so a right-half snap starts it
+        // at the middle of the screen. A window entirely in one half of the screen was snapped to
+        // that side; one across the middle (the centre column of a layout) stays where it is.
+        var area = Screen.FromHandle(window).WorkingArea;
+        var middle = area.Left + area.Width / 2;
+        var slack = GetDpiForWindow(window) / 12; // 8px at 100%, for rounding
+        var shift = visible.Left >= middle - slack ? area.Right - visible.Right
+            : visible.Right <= middle + slack ? area.Left - visible.Left
+            : 0;
+        if (shift != 0)
+            SetWindowPos(window, IntPtr.Zero, outer.Left + shift, outer.Top, 0, 0, SwpNoSize | SwpNoZOrder | SwpNoActivate);
+    }
+
+    private static bool IsSnapped(IntPtr window)
+    {
+        try { return IsWindowArranged(window); }
+        catch (EntryPointNotFoundException) { return false; } // older Windows: leave Snap as it is
+    }
 
     /// <summary>Put a rectangle back as the window's restored size, pulled inside the screen it lands on.</summary>
     public static void SetRestoreBounds(IntPtr window, Rectangle bounds)
