@@ -31,6 +31,9 @@ internal sealed class MainForm : Form
     private Rectangle _lastNormalBounds;
     private int _lastNormalDpi;
 
+    /// <summary>The window's left edge after its last move or resize, to tell a sideways move from a stretch.</summary>
+    private int _lastLeft;
+
     private readonly WebView2 _web = new() { Dock = DockStyle.Fill };
     private readonly DesktopState _state = DesktopState.Load();
     private readonly string _appUrl = DesktopConfig.LoadAppUrl();
@@ -191,13 +194,18 @@ internal sealed class MainForm : Form
                 return;
             }
 
-            // Moved or resized. If that was Snap, the width cap may have left the window centred
-            // in its zone; put it back against the edge it was snapped to. After this message,
-            // not during it, so it applies to where Windows finally put the window.
+            // Moved or resized. If that was Snap to one side, the width cap may have left the
+            // window short of the edge it was snapped to; put it against that edge. Only a change
+            // that moved the window sideways can be that: stretching it to the full height of the
+            // screen (its top or bottom border dragged to the screen edge, or Win+Shift+Up) also
+            // counts as snapped to Windows, but leaves it where it was, and there it must stay.
+            // Run after this message, not during it, so it applies to where Windows finally put it.
             case WindowScaling.WmWindowPosChanged:
             {
                 base.WndProc(ref m);
-                if (IsHandleCreated && WindowState == FormWindowState.Normal)
+                var sideways = Left != _lastLeft;
+                _lastLeft = Left;
+                if (sideways && IsHandleCreated && WindowState == FormWindowState.Normal)
                     BeginInvoke(() => { if (!IsDisposed) WindowScaling.KeepSnappedAtEdge(Handle); });
                 return;
             }
