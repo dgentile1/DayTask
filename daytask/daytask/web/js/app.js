@@ -90,6 +90,18 @@ const subsOpen = new Set();
 try { localStorage.removeItem('daytask.foldedSubtasks'); } catch { /* the old per-device fold list isn't used any more */ }
 // Which Today sections (work / home / app) are collapsed, and the mode they were last set for. Per device.
 // Each time the app opens they're reset (see foldListsOnOpen), and again whenever Work and Home swap.
+// Where a task's subtask pill (1/4 ▸) sits in its row. Per device, so a phone and a desktop can differ.
+// 'end': end of the row; 'before': before the name; 'aligned': before the name, with a blank space on
+// tasks without subtasks so every name starts in the same place.
+const SUB_PLACE_KEY = 'daytask.subTogglePlace';
+const SUB_PLACES = ['end', 'before', 'aligned'];
+function subTogglePlace() {
+  try { const v = localStorage.getItem(SUB_PLACE_KEY); return SUB_PLACES.includes(v) ? v : 'end'; } catch { return 'end'; }
+}
+function setSubTogglePlace(v) {
+  if (!SUB_PLACES.includes(v)) return;
+  try { localStorage.setItem(SUB_PLACE_KEY, v); } catch { /* storage unavailable */ }
+}
 const SECTIONS_KEY = 'daytask.collapsedSections';
 const COLLAPSIBLE = ['work', 'home', 'app', 'skylight', 'trello']; // 'skylight' / 'trello': the blocks inside Home / Work
 const isCollapsibleKey = (k) => COLLAPSIBLE.includes(k) || /^c-[a-z0-9]{4,16}$/.test(k); // plus your own lists
@@ -1170,16 +1182,20 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
   if (hitSubs.size) { const ids = new Set(shown.map((s) => s.id)); shown = live.filter((s) => ids.has(s.id) || hitSubs.has(s.id)); }
   const hiddenCount = live.length - shown.length;
   const showSubs = shown.length && !open && !t.completedAt && !dailyDone;
-  return `
-  <li class="task ${ctx}${live.length ? ' has-subs' : ''}${t.completedAt ? ' done' : ''}${daily ? ' is-daily' : ''}${dailyDone ? ' daily-done' : ''}${drag ? '' : ' no-drag'}${carry.carried && !block ? ' is-carried' : ''}" data-id="${esc(t.id)}" data-group="${esc(daily ? 'daily' : block || dragGroup(t, state.sched))}">
-    <div class="row">
-      ${drag ? '<span class="drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span>' : ''}
-      <input type="checkbox" class="check" data-act="done" ${t.completedAt || dailyDone ? 'checked' : ''}${otherDay ? ' disabled title="Daily tasks are checked off on the day"' : ''} aria-label="Mark ${esc(t.title)} done${daily ? ' for today' : ''}">
-      ${prog.total ? `<button class="sub-toggle${prog.allDone ? ' all-done' : ''}" data-act="toggle-subs"
+  const place = subTogglePlace();
+  const subPill = prog.total ? `<button class="sub-toggle${prog.allDone ? ' all-done' : ''}" data-act="toggle-subs"
         ${!open && !t.completedAt && !dailyDone && !unfolded && hiddenCount ? `data-more="+${hiddenCount}"` : ''}
         aria-expanded="${unfolded}" aria-label="${prog.done} of ${prog.total} subtasks done, ${unfolded ? 'show only important subtasks' : 'show all subtasks'}"
         title="${unfolded ? 'Show only High priority and due-soon subtasks' : 'Show all subtasks'}"
-        ${open || t.completedAt || dailyDone ? 'disabled' : ''}>${prog.done}/${prog.total}</button>` : ''}
+        ${open || t.completedAt || dailyDone ? 'disabled' : ''}>${prog.done}/${prog.total}</button>` : '';
+  // In 'aligned', a task with no subtasks keeps an empty slot the size of the pill so its name lines up.
+  const pillFront = place === 'end' ? '' : subPill || (place === 'aligned' ? '<span class="sub-slot" aria-hidden="true"></span>' : '');
+  return `
+  <li class="task ${ctx}${live.length ? ' has-subs' : ''}${t.completedAt ? ' done' : ''}${daily ? ' is-daily' : ''}${dailyDone ? ' daily-done' : ''}${drag ? '' : ' no-drag'}${carry.carried && !block ? ' is-carried' : ''}" data-id="${esc(t.id)}" data-group="${esc(daily ? 'daily' : block || dragGroup(t, state.sched))}">
+    <div class="row${place === 'aligned' ? ' sub-aligned' : ''}">
+      ${drag ? '<span class="drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span>' : ''}
+      <input type="checkbox" class="check" data-act="done" ${t.completedAt || dailyDone ? 'checked' : ''}${otherDay ? ' disabled title="Daily tasks are checked off on the day"' : ''} aria-label="Mark ${esc(t.title)} done${daily ? ' for today' : ''}">
+      ${pillFront}
       <button class="title-btn" data-act="expand" aria-expanded="${open}">
         <span class="t">${hl(t.title)}</span>
         ${meta.length ? `<span class="meta">${meta.join('')}</span>` : ''}
@@ -1188,6 +1204,7 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
       ${t.trelloCard ? `<a class="trello-open" data-act="trello-open" href="${esc(trelloCardUrl(t.trelloCard))}" target="_blank" rel="noopener"
         aria-label="Open the Trello card for ${esc(t.title)}" title="Open the Trello card"><span class="to-name">Trello </span>↗</a>` : ''}
       ${t.status ? `<button class="status-pill" data-act="edit-status" title="Status: ${esc(t.status)} (tap to change)">${esc(t.status)}</button>` : ''}
+      ${place === 'end' ? subPill : ''}
     </div>
     ${showSubs ? `<ul class="subtasks">${shown.map((s) => `
       <li class="sub${s.done ? ' done' : ''}" data-sub="${esc(s.id)}">
@@ -1960,6 +1977,13 @@ function settingsHtml() {
       <label><input type="radio" name="addPinned" value="full" ${s.addPinned === 'full' ? 'checked' : ''}> Stays at the top, all of it</label>
       <label><input type="radio" name="addPinned" value="off" ${s.addPinned === 'off' ? 'checked' : ''}> Scrolls away with the list</label>
     </fieldset>
+    <h2>Subtasks</h2>
+    <fieldset class="radio-set">
+      <legend>The subtask button (like 1/4 ▸) goes</legend>
+      ${[['end', 'At the end of the row'], ['before', 'Before the task name'], ['aligned', 'Before the task name, with names lined up']]
+        .map(([v, label]) => `<label><input type="radio" name="subTogglePlace" value="${v}" ${subTogglePlace() === v ? 'checked' : ''}> ${label}</label>`).join('')}
+    </fieldset>
+    <p class="hint" style="margin:0">Saved on this device only.</p>
 `,
     imports: `
     <h2>Names</h2>
@@ -2711,6 +2735,7 @@ function wireView() {
     const desktopWidth = readDesktopWidth(e.target);
     if (desktopWidth === null) return;
     if (desktopWidth !== undefined) host.setMaxWidth(desktopWidth); // the shell saves it and replies with maxWidth
+    if (e.target.elements.subTogglePlace) setSubTogglePlace(e.target.elements.subTogglePlace.value); // this device only
     const prevSettings = state.settings;
     next = applyWorkHoursChange(prevSettings, next, new Date());
     guarded(async () => {
