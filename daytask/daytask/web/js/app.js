@@ -1175,6 +1175,11 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
     <div class="row">
       ${drag ? '<span class="drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span>' : ''}
       <input type="checkbox" class="check" data-act="done" ${t.completedAt || dailyDone ? 'checked' : ''}${otherDay ? ' disabled title="Daily tasks are checked off on the day"' : ''} aria-label="Mark ${esc(t.title)} done${daily ? ' for today' : ''}">
+      ${prog.total ? `<button class="sub-toggle${prog.allDone ? ' all-done' : ''}" data-act="toggle-subs"
+        ${!open && !t.completedAt && !dailyDone && !unfolded && hiddenCount ? `data-more="+${hiddenCount}"` : ''}
+        aria-expanded="${unfolded}" aria-label="${prog.done} of ${prog.total} subtasks done, ${unfolded ? 'show only important subtasks' : 'show all subtasks'}"
+        title="${unfolded ? 'Show only High priority and due-soon subtasks' : 'Show all subtasks'}"
+        ${open || t.completedAt || dailyDone ? 'disabled' : ''}>${prog.done}/${prog.total}</button>` : ''}
       <button class="title-btn" data-act="expand" aria-expanded="${open}">
         <span class="t">${hl(t.title)}</span>
         ${meta.length ? `<span class="meta">${meta.join('')}</span>` : ''}
@@ -1183,11 +1188,6 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
       ${t.trelloCard ? `<a class="trello-open" data-act="trello-open" href="${esc(trelloCardUrl(t.trelloCard))}" target="_blank" rel="noopener"
         aria-label="Open the Trello card for ${esc(t.title)}" title="Open the Trello card"><span class="to-name">Trello </span>↗</a>` : ''}
       ${t.status ? `<button class="status-pill" data-act="edit-status" title="Status: ${esc(t.status)} (tap to change)">${esc(t.status)}</button>` : ''}
-      ${prog.total ? `<button class="sub-toggle${prog.allDone ? ' all-done' : ''}" data-act="toggle-subs"
-        ${!open && !t.completedAt && !dailyDone && !unfolded && hiddenCount ? `data-more="+${hiddenCount}"` : ''}
-        aria-expanded="${unfolded}" aria-label="${prog.done} of ${prog.total} subtasks done, ${unfolded ? 'show only important subtasks' : 'show all subtasks'}"
-        title="${unfolded ? 'Show only High priority and due-soon subtasks' : 'Show all subtasks'}"
-        ${open || t.completedAt || dailyDone ? 'disabled' : ''}>${prog.done}/${prog.total}</button>` : ''}
     </div>
     ${showSubs ? `<ul class="subtasks">${shown.map((s) => `
       <li class="sub${s.done ? ' done' : ''}" data-sub="${esc(s.id)}">
