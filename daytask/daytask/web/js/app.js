@@ -491,7 +491,11 @@ function showRunningTimers() {
   dlg.returnValue = '';
   dlg.onclose = () => {
     const v = dlg.returnValue || '';
-    if (v === 'stopall') guarded(() => stopRunningTimer());
+    if (v === 'stopall') {
+      // Make sure: this stops every running timer. Cancel goes back to the list.
+      if (!confirm(`Stop all ${running.length} running timers?`)) { dlg.returnValue = ''; dlg.showModal(); return; }
+      guarded(() => stopRunningTimer());
+    }
     else if (v.startsWith('stop:')) guarded(() => stopRunningTimer(v.slice(5)));
   };
   dlg.showModal();
