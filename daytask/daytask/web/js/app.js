@@ -424,26 +424,44 @@ function requestStart(taskId, subId = null) {
   if (!target) return;
   const dlg = $('#timer-dialog');
   $('#timer-title').textContent = `Start timer for ${target.title}?`;
+  // Ticked = keep running alongside (all ticked to start); untick the ones to stop.
   $('#timer-text').textContent = running.length === 1
-    ? 'This timer is running. Keep it ticked to stop it, or untick it to keep it running alongside:'
-    : 'These timers are running. Tick the ones to stop; unticked ones keep running alongside:';
-  $('#timer-running').innerHTML = running.map((r) => `
-    <li><label><input type="checkbox" data-stop-key="${esc(entryKey(r))}" checked>
-      <span class="tr-name">Stop ${esc(timerLabel(r))}</span>
+    ? 'This timer is running. Keep it ticked to keep it running alongside, or untick it to stop it:'
+    : 'These timers are running. Ticked ones keep running alongside; untick the ones to stop:';
+  // With two or more, one box above them ticks or unticks them all.
+  const all = running.length > 1 ? `
+    <li class="tr-all"><label><input type="checkbox" data-keep-all checked>
+      <span class="tr-name" data-keep-all-label>Unselect all</span></label></li>` : '';
+  $('#timer-running').innerHTML = all + running.map((r) => `
+    <li><label><input type="checkbox" data-keep-key="${esc(entryKey(r))}" checked>
+      <span class="tr-name">Keep ${esc(timerLabel(r))} running</span>
       <span class="tr-time" data-live-time="${esc(entryKey(r))}">${esc(formatDuration(todaySeconds(r.taskId, r.subtaskId), { seconds: true }))}</span></label></li>`).join('');
   const go = $('#timer-go');
+  const boxes = () => [...dlg.querySelectorAll('[data-keep-key]')];
+  const toStop = () => boxes().filter((x) => !x.checked).map((x) => x.dataset.keepKey);
   const label = () => {
-    const n = dlg.querySelectorAll('[data-stop-key]:checked').length;
+    const n = toStop().length;
     go.textContent = n ? `Stop ${n} and start` : 'Start alongside';
+    const master = dlg.querySelector('[data-keep-all]');
+    if (master) {
+      master.checked = n === 0;
+      master.indeterminate = n > 0 && n < running.length; // some ticked, some not
+      dlg.querySelector('[data-keep-all-label]').textContent = n === 0 ? 'Unselect all' : 'Select all';
+    }
   };
   label();
-  dlg.onchange = label;
+  dlg.onchange = (e) => {
+    if (e.target.matches('[data-keep-all]')) for (const b of boxes()) b.checked = e.target.checked;
+    label();
+  };
   go.hidden = false; go.value = 'go';
-  $('#timer-stopall').hidden = true;
+  const stopAll = $('#timer-stopall');
+  stopAll.hidden = false; stopAll.textContent = 'Stop all and start';
   dlg.returnValue = '';
   dlg.onclose = () => {
+    if (dlg.returnValue === 'stopall') { guarded(() => startTimerFor(taskId, subId, 'all')); return; }
     if (dlg.returnValue !== 'go') return;
-    const stop = [...dlg.querySelectorAll('[data-stop-key]:checked')].map((x) => x.dataset.stopKey);
+    const stop = toStop();
     guarded(() => startTimerFor(taskId, subId, stop.length ? stop : 'none'));
   };
   dlg.showModal();
@@ -463,6 +481,7 @@ function showRunningTimers() {
   dlg.onchange = null;
   $('#timer-go').hidden = true;
   $('#timer-stopall').hidden = false;
+  $('#timer-stopall').textContent = 'Stop all';
   dlg.returnValue = '';
   dlg.onclose = () => {
     const v = dlg.returnValue || '';

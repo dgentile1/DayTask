@@ -659,7 +659,8 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
 .timer-running label, .timer-running .tr-stop {
   display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper);
 }
-.timer-running input { width: 18px; height: 18px; flex: none; accent-color: var(--danger); }
+.timer-running input { width: 18px; height: 18px; flex: none; accent-color: var(--ink); } /* ticked = keep running */
+.timer-running .tr-all label { border: 0; background: none; padding: 2px 10px; font-weight: 700; } /* Select all / Unselect all */
 .timer-running .tr-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .timer-running .tr-time { flex: none; font-variant-numeric: tabular-nums; color: var(--danger); font-weight: 700; }
 .timer-running .tr-stop button { flex: none; padding: 4px 10px; }
