@@ -2851,7 +2851,7 @@ function tabsSettingsHtml() {
   const name = (v) => document.querySelector(`.tabs [data-view="${v}"]`)?.textContent.trim() || v;
   return `<h2>Tabs</h2>
     <ul class="cat-list" id="tab-list">${order.map((v) => `
-      <li class="cat-row tab-row" data-tab="${v}">
+      <li class="tab-row" data-tab="${v}">
         <label class="chk"><input type="checkbox" data-tab-shown ${hidden.has(v) ? '' : 'checked'}> ${esc(name(v))}</label>
         <span class="cat-tools">
           <button type="button" class="plain" data-act="tab-up" aria-label="Move ${esc(name(v))} left" title="Move left">↑</button>
