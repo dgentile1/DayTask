@@ -91,10 +91,10 @@ try { localStorage.removeItem('daytask.foldedSubtasks'); } catch { /* the old pe
 // Which Today sections (work / home / app) are collapsed, and the mode they were last set for. Per device.
 // Each time the app opens they're reset (see foldListsOnOpen), and again whenever Work and Home swap.
 // Where a task's subtask pill (1/4 ▸) sits in its row. Per device, so a phone and a desktop can differ.
-// 'end': end of the row; 'before': before the name; 'aligned': before the name, with a blank space on
-// tasks without subtasks so every name starts in the same place.
+// 'end': end of the row; 'after': right after the name; 'before': before the name; 'aligned': before
+// the name, with a blank space on tasks without subtasks so every name starts in the same place.
 const SUB_PLACE_KEY = 'daytask.subTogglePlace';
-const SUB_PLACES = ['end', 'before', 'aligned'];
+const SUB_PLACES = ['end', 'after', 'before', 'aligned'];
 function subTogglePlace() {
   try { const v = localStorage.getItem(SUB_PLACE_KEY); return SUB_PLACES.includes(v) ? v : 'end'; } catch { return 'end'; }
 }
@@ -1189,17 +1189,23 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
         title="${unfolded ? 'Show only High priority and due-soon subtasks' : 'Show all subtasks'}"
         ${open || t.completedAt || dailyDone ? 'disabled' : ''}>${prog.done}/${prog.total}</button>` : '';
   // In 'aligned', a task with no subtasks keeps an empty slot the size of the pill so its name lines up.
-  const pillFront = place === 'end' ? '' : subPill || (place === 'aligned' ? '<span class="sub-slot" aria-hidden="true"></span>' : '');
+  const pillFront = place === 'end' || place === 'after' ? '' : subPill || (place === 'aligned' ? '<span class="sub-slot" aria-hidden="true"></span>' : '');
   return `
   <li class="task ${ctx}${live.length ? ' has-subs' : ''}${t.completedAt ? ' done' : ''}${daily ? ' is-daily' : ''}${dailyDone ? ' daily-done' : ''}${drag ? '' : ' no-drag'}${carry.carried && !block ? ' is-carried' : ''}" data-id="${esc(t.id)}" data-group="${esc(daily ? 'daily' : block || dragGroup(t, state.sched))}">
     <div class="row${place === 'aligned' ? ' sub-aligned' : ''}">
       ${drag ? '<span class="drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span>' : ''}
       <input type="checkbox" class="check" data-act="done" ${t.completedAt || dailyDone ? 'checked' : ''}${otherDay ? ' disabled title="Daily tasks are checked off on the day"' : ''} aria-label="Mark ${esc(t.title)} done${daily ? ' for today' : ''}">
       ${pillFront}
-      <button class="title-btn" data-act="expand" aria-expanded="${open}">
+      ${place === 'after' && subPill ? `<div class="title-wrap">
+        <div class="title-line">
+          <button class="title-btn" data-act="expand" aria-expanded="${open}"><span class="t">${hl(t.title)}</span></button>
+          ${subPill}
+        </div>
+        ${meta.length ? `<span class="meta" data-act="expand">${meta.join('')}</span>` : ''}
+      </div>` : `<button class="title-btn" data-act="expand" aria-expanded="${open}">
         <span class="t">${hl(t.title)}</span>
         ${meta.length ? `<span class="meta">${meta.join('')}</span>` : ''}
-      </button>
+      </button>`}
       ${!t.completedAt && !dailyDone && !otherDay && timers ? timerButton(t) : ''}
       ${t.trelloCard ? `<a class="trello-open" data-act="trello-open" href="${esc(trelloCardUrl(t.trelloCard))}" target="_blank" rel="noopener"
         aria-label="Open the Trello card for ${esc(t.title)}" title="Open the Trello card"><span class="to-name">Trello </span>↗</a>` : ''}
@@ -1980,7 +1986,7 @@ function settingsHtml() {
     <h2>Subtasks</h2>
     <fieldset class="radio-set">
       <legend>The subtask button (like 1/4 ▸) goes</legend>
-      ${[['end', 'At the end of the row'], ['before', 'Before the task name'], ['aligned', 'Before the task name, with names lined up']]
+      ${[['end', 'At the end of the row'], ['after', 'Right after the task name'], ['before', 'Before the task name'], ['aligned', 'Before the task name, with names lined up']]
         .map(([v, label]) => `<label><input type="radio" name="subTogglePlace" value="${v}" ${subTogglePlace() === v ? 'checked' : ''}> ${label}</label>`).join('')}
     </fieldset>
     <p class="hint" style="margin:0">Saved on this device only.</p>

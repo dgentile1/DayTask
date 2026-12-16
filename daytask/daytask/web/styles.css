@@ -861,3 +861,14 @@ a.plain { color: inherit; text-decoration: none; display: inline-block; }
    same width so names start in the same place. A very long count (+12 10/12) can still push its name over. */
 .row.sub-aligned .sub-toggle, .row.sub-aligned .sub-slot { min-width: 5.6rem; }
 .sub-slot { flex: none; }
+/* "Right after the task name" (Settings > Subtasks): a button can't sit inside the name's button, so the name and
+   the line under it are separate pieces here. Both open the task, like the single name button does. */
+.title-wrap { flex: 1; min-width: 0; }
+.title-line { display: flex; align-items: flex-start; gap: 8px; }
+.title-wrap .title-btn { flex: 0 1 auto; }
+.title-line .sub-toggle { align-self: flex-start; margin-top: 1px; } /* level with the first line of a long name */
+.title-wrap .meta { cursor: pointer; }
+@media (max-width: 480px) {
+  .task .row .title-wrap { min-width: 6em; }      /* the room phones keep for the name goes on the whole piece... */
+  .task .row .title-wrap .title-btn { min-width: 0; } /* ...so a short name still has its button right beside it */
+}
