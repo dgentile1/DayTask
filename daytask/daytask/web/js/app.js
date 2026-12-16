@@ -102,6 +102,31 @@ function setSubTogglePlace(v) {
   if (!SUB_PLACES.includes(v)) return;
   try { localStorage.setItem(SUB_PLACE_KEY, v); } catch { /* storage unavailable */ }
 }
+// The tabs along the top: which show, and in what order. Per device. Tasks is always first and
+// Settings always last; the others can be hidden or moved. A hidden tab's page still opens from
+// links that lead there (a date opens Calendar, a note's Make tasks opens Import); only its tab goes.
+const TABS_KEY = 'daytask.tabs';
+const OPTIONAL_TABS = ['calendar', 'time', 'notes', 'import'];
+function tabPrefs() {
+  let raw = {};
+  try { raw = JSON.parse(localStorage.getItem(TABS_KEY)) || {}; } catch { /* storage unavailable */ }
+  const order = (Array.isArray(raw.order) ? raw.order : []).filter((v, i, a) => OPTIONAL_TABS.includes(v) && a.indexOf(v) === i);
+  for (const v of OPTIONAL_TABS) if (!order.includes(v)) order.push(v); // new or missing tabs show, at the end
+  const hidden = new Set((Array.isArray(raw.hidden) ? raw.hidden : []).filter((v) => OPTIONAL_TABS.includes(v)));
+  return { order, hidden };
+}
+function saveTabPrefs(order, hidden) {
+  try { localStorage.setItem(TABS_KEY, JSON.stringify({ order, hidden: [...hidden] })); } catch { /* storage unavailable */ }
+}
+/** Put the tabs in the chosen order and hide the ones turned off. */
+function applyTabs() {
+  const nav = document.querySelector('.tabs');
+  if (!nav) return;
+  const { order, hidden } = tabPrefs();
+  const btn = (v) => nav.querySelector(`[data-view="${v}"]`);
+  for (const v of ['today', ...order, 'settings']) { const b = btn(v); if (b) nav.append(b); }
+  for (const v of OPTIONAL_TABS) { const b = btn(v); if (b) b.hidden = hidden.has(v); }
+}
 const SECTIONS_KEY = 'daytask.collapsedSections';
 const COLLAPSIBLE = ['work', 'home', 'app', 'skylight', 'trello']; // 'skylight' / 'trello': the blocks inside Home / Work
 const isCollapsibleKey = (k) => COLLAPSIBLE.includes(k) || /^c-[a-z0-9]{4,16}$/.test(k); // plus your own lists
@@ -1943,7 +1968,7 @@ function settingsSummary(id, s) {
     return `${lists ? `${lists} list${lists === 1 ? '' : 's'} of your own` : 'Work, Home and App'} · statuses · reminders ${s.dueSoonDays ? `${s.dueSoonDays} day${s.dueSoonDays === 1 ? '' : 's'} ahead` : 'on the day'}`;
   }
   if (id === 'imports') return `Granola and Skylight · pull on open ${s.skylightAutoPull ? 'on' : 'off'}`;
-  if (id === 'look') return `Colors · ${{ auto: 'match device', light: 'light', dark: 'dark' }[s.theme]}${host.available ? ' · desktop window' : ''}`;
+  if (id === 'look') return `Colors · ${{ auto: 'match device', light: 'light', dark: 'dark' }[s.theme]} · tabs${host.available ? ' · desktop window' : ''}`;
   return `Sign out · version ${WEB_VERSION}`;
 }
 
@@ -2063,6 +2088,7 @@ function settingsHtml() {
     </div>
     <p class="hint" style="margin:0">Changes preview right away; Save settings keeps them on all your devices. Colours are adjusted slightly where needed so text stays readable.</p>
     <div><button type="button" class="plain" data-act="color-reset-all">Reset all colors</button></div>
+    ${tabsSettingsHtml()}
     ${host.available ? desktopSettingsHtml() : ''}
 `,
     account: `
@@ -2341,6 +2367,12 @@ function wireView() {
         settingsDirty = true;
         previewSettingsForm();
         input.focus();
+        break;
+      }
+      case 'tab-up': case 'tab-down': {
+        const li = btn.closest('.tab-row');
+        const other = act === 'tab-up' ? li.previousElementSibling : li.nextElementSibling;
+        if (other) { if (act === 'tab-up') other.before(li); else other.after(li); settingsDirty = true; btn.focus(); }
         break;
       }
       case 'cat-up': case 'cat-down': {
@@ -2771,6 +2803,11 @@ function wireView() {
     if (desktopWidth === null) return;
     if (desktopWidth !== undefined) host.setMaxWidth(desktopWidth); // the shell saves it and replies with maxWidth
     if (e.target.elements.subTogglePlace) setSubTogglePlace(e.target.elements.subTogglePlace.value); // this device only
+    const tabRows = [...e.target.querySelectorAll('.tab-row')];
+    if (tabRows.length) { // this device only
+      saveTabPrefs(tabRows.map((li) => li.dataset.tab), new Set(tabRows.filter((li) => !li.querySelector('[data-tab-shown]').checked).map((li) => li.dataset.tab)));
+      applyTabs();
+    }
     const prevSettings = state.settings;
     next = applyWorkHoursChange(prevSettings, next, new Date());
     guarded(async () => {
@@ -2806,6 +2843,22 @@ async function tidyTasksForLists(prev, next) {
     if (c.timers) continue;
     for (const t of state.tasks.filter((x) => x.context === c.id)) await stopTimerIfFor(t.id);
   }
+}
+
+/** Settings > Appearance > Tabs: tick the tabs to show and move them with the arrows. Saved on this device. */
+function tabsSettingsHtml() {
+  const { order, hidden } = tabPrefs();
+  const name = (v) => document.querySelector(`.tabs [data-view="${v}"]`)?.textContent.trim() || v;
+  return `<h2>Tabs</h2>
+    <ul class="cat-list" id="tab-list">${order.map((v) => `
+      <li class="cat-row tab-row" data-tab="${v}">
+        <label class="chk"><input type="checkbox" data-tab-shown ${hidden.has(v) ? '' : 'checked'}> ${esc(name(v))}</label>
+        <span class="cat-tools">
+          <button type="button" class="plain" data-act="tab-up" aria-label="Move ${esc(name(v))} left" title="Move left">↑</button>
+          <button type="button" class="plain" data-act="tab-down" aria-label="Move ${esc(name(v))} right" title="Move right">↓</button>
+        </span>
+      </li>`).join('')}</ul>
+    <p class="hint" style="margin:0">Untick a tab to hide it; the arrows change the order (top of this list is leftmost). Tasks is always first and Settings always last. A hidden tab's page still opens from links that lead to it. Saved on this device only.</p>`;
 }
 
 /** Settings > Desktop: only in the Windows shell, and saved on this computer rather than synced. */
@@ -3899,6 +3952,7 @@ async function main() {
   wireAddPin();
   wireView();
   wireStatusMenu();
+  applyTabs();
   for (const b of document.querySelectorAll('.tabs button')) {
     b.addEventListener('click', () => {
       if (state.noteEdit && !leaveNoteEdit()) return; // unsaved edits: stay
