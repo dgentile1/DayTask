@@ -459,7 +459,13 @@ function requestStart(taskId, subId = null) {
   stopAll.hidden = false; stopAll.textContent = 'Stop all and start';
   dlg.returnValue = '';
   dlg.onclose = () => {
-    if (dlg.returnValue === 'stopall') { guarded(() => startTimerFor(taskId, subId, 'all')); return; }
+    if (dlg.returnValue === 'stopall') {
+      // Make sure: this stops every running timer. Cancel goes back to the pop-up as it was.
+      const n = running.length;
+      if (!confirm(`Stop ${n === 1 ? 'the running timer' : `all ${n} running timers`} and start ${target.title}?`)) { dlg.returnValue = ''; dlg.showModal(); return; }
+      guarded(() => startTimerFor(taskId, subId, 'all'));
+      return;
+    }
     if (dlg.returnValue !== 'go') return;
     const stop = toStop();
     guarded(() => startTimerFor(taskId, subId, stop.length ? stop : 'none'));
