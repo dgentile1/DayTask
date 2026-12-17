@@ -57,6 +57,11 @@ export async function loadTasks(today) {
     .order('sort_key', { ascending: true }));
   return rows.map(fromRow);
 }
+/** Tasks by id, finished or not (finished tasks from earlier days aren't loaded). */
+export async function loadTasksByIds(ids) {
+  if (!ids.length) return [];
+  return check(await sb.from('tasks').select(COLS).in('id', ids)).map(fromRow);
+}
 /** Skylight tasks checked off on or after `since` (YYYY-MM-DD), so a chore un-checked in Skylight can reopen its task. */
 export async function loadDoneSkylightTasks(since) {
   const rows = check(await sb.from('tasks').select(COLS)

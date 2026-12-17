@@ -576,6 +576,8 @@ li.sub .sub-title-btn { flex: 1; min-width: 0; }
 .time-head .nav { display: flex; gap: 6px; }
 .time-head .nav button:disabled { opacity: .4; }
 .time-week-total { margin: 0; font-size: 1rem; }
+.time-week-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.time-day-actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 .time-by-task summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
 .time-by-task ul, .time-list { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 2px; }
 .time-by-task li { display: flex; justify-content: space-between; gap: 10px; font-size: .92rem; font-variant-numeric: tabular-nums; }

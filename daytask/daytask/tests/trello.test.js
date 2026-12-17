@@ -2,7 +2,7 @@
 // on the card), and the `trello` Edge Function's call to Trello (against a fake Trello).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTrelloCardUrl, trelloCardUrl, fillFromCard, cardDaySeconds, formatHm } from '../web/js/integrations/trello/trello.js';
+import { parseTrelloCardUrl, trelloCardUrl, fillFromCard, cardDaySeconds, formatHm, claudeTimePrompt, wholeHours, usDate } from '../web/js/integrations/trello/trello.js';
 import { fetchCard, checkCardRef } from '../supabase/functions/trello/trello.js';
 import { startTimer, stopTimer, setDayTotal, applyChanges } from '../web/js/core/timer.js';
 import { buildTodayView, scheduleState, normalizeSettings } from '../web/js/core/schedule.js';
@@ -169,4 +169,96 @@ test('reading a card: plain messages when it goes wrong', async () => {
   for (const bad of ['../members/me', 'AbCd1234/actions', '', 'https://trello.com/c/AbCd1234']) {
     assert.throws(() => checkCardRef(bad), /not a Trello card link/, bad);
   }
+});
+
+test('Copy for Claude: whole hours, rounding up only past 10 minutes', () => {
+  const h = (min) => wholeHours(min * 60);
+  assert.deepEqual([h(0), h(10), h(11), h(25), h(60), h(70), h(71), h(115), h(120)], [0, 0, 1, 1, 1, 1, 2, 2, 2]);
+  assert.equal(usDate('2026-12-15'), '12/15/2026');
+});
+
+test('Copy for Claude: one row per card per day, on its exact date, in the template', () => {
+  const A = { id: 'A', title: 'Card task', context: 'work' };
+  const Asub = { ...A, subtaskId: 's1', title: 'Write tests' };
+  const Asub2 = { ...A, subtaskId: 's2', title: 'Wiring | diagram' };
+  const B = { id: 'B', title: 'Plain task', context: 'work' };
+  const C = { id: 'C', title: 'Another card', context: 'work' };
+  const D = { id: 'D', title: 'Quick card', context: 'work' };
+  const tasks = [
+    { ...A, trelloCard: 'AbCd1234', subtasks: [{ id: 's1', title: 'Write tests' }, { id: 's2', title: 'Wiring | diagram' }] },
+    { ...B }, { ...C, trelloCard: 'ZzZz9999' }, { ...D, trelloCard: 'QqQq1111' },
+  ];
+  let e = [];
+  const work = (task, d, from, to) => {
+    e = applyChanges(e, startTimer(e, task, cst(d, from), TZ, newId));
+    e = applyChanges(e, stopTimer(e, cst(d, to), TZ, newId));
+  };
+  work(A, '2026-12-14', '09:00', '13:00');     // Mon: 4h on A
+  work(A, '2026-12-15', '09:00', '09:45');     // Tue: 45m on A,
+  work(Asub, '2026-12-15', '09:45', '10:15');  //      30m on a subtask, 5m on another: 1h 20m → 2h
+  work(Asub2, '2026-12-15', '10:15', '10:20');
+  work(B, '2026-12-15', '10:20', '12:20');     //      2h on B (no card)
+  work(C, '2026-12-15', '13:00', '14:05');     //      1h 05m on C → 1h
+  work(D, '2026-12-15', '15:00', '15:10');     //      10m on D → 0h, left out
+  const now = cst('2026-12-16', '08:00');
+  const days = ['2026-12-16', '2026-12-15', '2026-12-14'];
+
+  const r = claudeTimePrompt({ days, entries: e, tasks, now, tz: TZ, cardNames: { AbCd1234: 'EM002 - Maintenance & Efficiency CI' } });
+  assert.equal(r.count, 3);
+  assert.equal(r.running, false);
+  assert.deepEqual(r.skipped.map((x) => [x.day, x.title, x.reason]).sort(), [['2026-12-15', 'Plain task', 'no-card'], ['2026-12-15', 'Quick card', 'under']]);
+  assert.ok(r.text.startsWith('Add my time entries to Trello using each card\'s "Time Tracking" → "Add time" button.'));
+  assert.match(r.text, /2\. If the card already shows time from me on that date, skip it and tell me\./);
+  assert.match(r.text, /8\. When you're done, give me a table/);
+  assert.ok(r.text.endsWith(`ENTRIES (week of 12/14/2026)
+| Card link | Card name | Date | Time | Comment |
+|---|---|---|---|---|
+| https://trello.com/c/AbCd1234 | EM002 - Maintenance & Efficiency CI | 12/14/2026 | 4h |  |
+| https://trello.com/c/ZzZz9999 | Another card | 12/15/2026 | 1h |  |
+| https://trello.com/c/AbCd1234 | EM002 - Maintenance & Efficiency CI | 12/15/2026 | 2h | Wiring / diagram, Write tests |
+`));
+
+  // One day: its date as the heading.
+  const one = claudeTimePrompt({ days: ['2026-12-14'], entries: e, tasks, now, tz: TZ });
+  assert.equal(one.count, 1);
+  assert.match(one.text, /ENTRIES \(12\/14\/2026\)\n/);
+  assert.match(one.text, /\| https:\/\/trello\.com\/c\/AbCd1234 \| Card task \| 12\/14\/2026 \| 4h \|  \|/); // no name from Trello: the task's
+
+  // Nothing to enter: no prompt.
+  assert.equal(claudeTimePrompt({ days: ['2026-12-16'], entries: e, tasks, now, tz: TZ }).text, null);
+  assert.equal(claudeTimePrompt({ days: ['2026-12-15'], entries: e, tasks: [], now, tz: TZ }).count, 0);
+});
+
+test('Copy for Claude: a card task finished on an earlier day needs looking up, then is in the prompt', () => {
+  const A = { id: 'A', title: 'Card task', context: 'work' };
+  const H = { id: 'H', title: 'Home chore', context: 'home' };
+  let e = [];
+  e = applyChanges(e, startTimer(e, A, cst('2026-12-15', '09:00'), TZ, newId));
+  e = applyChanges(e, stopTimer(e, cst('2026-12-15', '12:00'), TZ, newId));
+  e = applyChanges(e, startTimer(e, H, cst('2026-12-15', '18:00'), TZ, newId));
+  e = applyChanges(e, stopTimer(e, cst('2026-12-15', '19:00'), TZ, newId));
+  const now = cst('2026-12-18', '16:00');
+  const days = ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18'];
+
+  // Not loaded (finished Tuesday): left out as unknown, with its id and list so it can be looked up.
+  const before = claudeTimePrompt({ days, entries: e, tasks: [], now, tz: TZ });
+  assert.equal(before.text, null);
+  assert.deepEqual(before.skipped.map((x) => [x.taskId, x.context, x.reason]).sort(), [['A', 'work', 'unknown'], ['H', 'home', 'unknown']]);
+
+  // Looked up (finished, with its card): in the prompt on its own day.
+  const done = { ...A, trelloCard: 'AbCd1234', completedAt: '2026-12-15T20:00:00Z', completedOn: '2026-12-15' };
+  const after = claudeTimePrompt({ days, entries: e, tasks: [done, { ...H }], now, tz: TZ });
+  assert.equal(after.count, 1);
+  assert.deepEqual(after.cards, ['AbCd1234']);
+  assert.match(after.text, /\| https:\/\/trello\.com\/c\/AbCd1234 \| Card task \| 12\/15\/2026 \| 3h \|  \|/);
+  assert.deepEqual(after.skipped.map((x) => [x.taskId, x.reason]), [['H', 'no-card']]);
+});
+
+test('Copy for Claude: a timer still running today counts its time so far, and says so', () => {
+  const A = { id: 'A', title: 'Card task', context: 'work' };
+  let e = [];
+  e = applyChanges(e, startTimer(e, A, cst('2026-12-08', '09:00'), TZ, newId));
+  const r = claudeTimePrompt({ days: ['2026-12-08'], entries: e, tasks: [{ ...A, trelloCard: 'AbCd1234' }], now: cst('2026-12-08', '09:40'), tz: TZ });
+  assert.equal(r.running, true);
+  assert.match(r.text, /\| 12\/08\/2026 \| 1h \|/);
 });

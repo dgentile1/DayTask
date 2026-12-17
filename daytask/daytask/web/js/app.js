@@ -16,7 +16,7 @@ import { renderMarkdown } from './core/markdown.js';
 import { GranolaMcp, registerClient, startDeviceSignIn, waitForApproval, refreshSignIn, revokeSignIn, runGranolaSync, granolaLoginStore, withGranolaLock } from './integrations/granola/mcp.js';
 import { runSkylightImport, planSkylightSync, syncFingerprintsToCheck, titleFingerprint, noteFingerprint, splitSkylightNote } from './integrations/skylight/importer.js';
 import { createSkylightPusher, skylightChoreRef, tasksDoneInSkylight, tasksReopenedInSkylight, doneFingerprint } from './integrations/skylight/push.js';
-import { parseTrelloCardUrl, trelloCardUrl, fillFromCard, cardDaySeconds, formatHm } from './integrations/trello/trello.js';
+import { parseTrelloCardUrl, trelloCardUrl, fillFromCard, cardDaySeconds, formatHm, claudeTimePrompt } from './integrations/trello/trello.js';
 import { host } from './host.js';
 import { WEB_VERSION } from './version.js';
 import { applyTheme, applyCachedTheme, activeTheme, onThemeChange } from './theme.js';
@@ -1706,7 +1706,7 @@ function timeHtml() {
           <select data-time-task aria-label="Work task or subtask">${choices.map((c) => `<option value="${esc(c.key)}">${esc(c.label)}</option>`).join('')}</select>
           <input type="text" data-time-add-input placeholder="1:30" aria-label="Time to add (h:mm)">
           <button class="primary" data-act="time-add-save" data-day="${d}">Add</button><button class="plain" data-act="time-cancel">Cancel</button>
-        </div>` : `<div class="time-add"><p class="hint" style="margin:0">No open Work tasks to add time to.</p><button class="plain" data-act="time-cancel">Cancel</button></div>`) : `<button class="link" data-act="time-add" data-day="${d}">+ Add time</button>`}
+        </div>` : `<div class="time-add"><p class="hint" style="margin:0">No open Work tasks to add time to.</p><button class="plain" data-act="time-cancel">Cancel</button></div>`) : `<div class="time-day-actions"><button class="link" data-act="time-add" data-day="${d}">+ Add time</button>${cardTimeOn([d]) ? `<button class="link" data-act="time-claude" data-day="${d}" title="Copy a prompt for Claude that enters this day's Trello time on this date">Copy for Claude</button>` : ''}</div>`}
     </section>`;
   }).join('');
   const taskTotals = Object.values(perLine).sort((a, b) => b.seconds - a.seconds)
@@ -1722,11 +1722,72 @@ function timeHtml() {
         <button class="plain" data-act="time-next" aria-label="Next week"${isThisWeek ? ' disabled' : ''}>›</button>
       </div>
     </div>
-    <p class="time-week-total">Week total <strong>${esc(formatDuration(weekTotal))}</strong></p>
+    <div class="time-week-row"><p class="time-week-total">Week total <strong>${esc(formatDuration(weekTotal))}</strong></p>${cardTimeOn(days) ? `<button class="plain" data-act="time-claude" title="Copy a prompt for Claude that enters this week's Trello time, each on its own day">Copy for Claude</button>` : ''}</div>
     ${taskTotals ? `<details class="time-by-task"${state.timeByTaskOpen ? ' open' : ''}><summary>By task</summary><ul>${taskTotals}</ul></details>` : ''}
-    <p class="hint" style="margin:0">Tap a time to correct it. Subtasks have their own times, shown under their task. A timer still running when work hours end stops by itself at that time.</p>
+    <p class="hint" style="margin:0">Tap a time to correct it. Subtasks have their own times, shown under their task. A timer still running when work hours end stops by itself at that time. Copy for Claude copies a prompt to paste into Claude in your browser: it enters the time on each Trello card, on the day it was tracked.</p>
   </div>
   ${dayBlocks}`;
+}
+
+/** The Claude prompt for the Trello time on `days` (see claudeTimePrompt). */
+const cardTimePrompt = (days, { tasks = state.tasks, cardNames } = {}) =>
+  claudeTimePrompt({ days, entries: state.entries, tasks, now: new Date(), tz: tz(), cardNames });
+/** Show Copy for Claude: time on a card, or on a Work task finished on an earlier day (it may have one: looked up when copying). */
+const cardTimeOn = (days) => { const r = cardTimePrompt(days); return r.count > 0 || r.skipped.some((x) => x.reason === 'unknown' && x.context === 'work'); };
+
+/** Finished tasks from earlier days, read from the database (only open tasks and today's done ones are loaded). null if it can't be read. */
+async function lookUpTasks(ids) {
+  if (!ids.length) return [];
+  try {
+    return await Promise.race([store.loadTasksByIds(ids), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000))]);
+  } catch { return null; }
+}
+
+/** Each card's name as it is in Trello now (so Claude's title check matches), by short link. Cards it can't read are left out. */
+async function trelloCardNames(cards) {
+  const names = {};
+  const timeout = new Promise((res) => setTimeout(res, 8000));
+  await Promise.race([timeout, Promise.all([...new Set(cards)].map(async (c) => {
+    try { const card = await store.trelloCard(c); if (card?.name) names[c] = card.name; } catch { /* the task's name is used */ }
+  }))]);
+  return names;
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* fall back below */ }
+  const ta = document.createElement('textarea');
+  ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.append(ta); ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { /* not allowed */ }
+  ta.remove();
+  return ok;
+}
+
+/** Copy for Claude: one day (data-day) or the week shown. */
+async function copyTimePrompt(day) {
+  const days = day ? [day] : weekDays(state.timeWeek || state.sched.today).filter((d) => d <= state.sched.today);
+  const first = cardTimePrompt(days);
+  const missing = [...new Set(first.skipped.filter((x) => x.reason === 'unknown').map((x) => x.taskId))];
+  if (!first.count && !missing.length) { toast('No time on Trello cards to enter.'); return; }
+  toast('Getting the cards from Trello…');
+  // Tasks finished on an earlier day aren't loaded: read them, for their card links.
+  const found = await lookUpTasks(missing);
+  const tasks = [...state.tasks, ...(found || [])];
+  const withCards = cardTimePrompt(days, { tasks });
+  const names = await trelloCardNames(withCards.cards);
+  const { text, count, skipped, running } = cardTimePrompt(days, { tasks, cardNames: names });
+  if (!text) { toast(`No time on Trello cards to enter.${found ? '' : ' Tasks finished on earlier days couldn\'t be looked up: are you online?'}`); return; }
+  if (!(await copyText(text))) { toast('Couldn\'t copy to the clipboard.'); return; }
+  const n = (reason) => skipped.filter((x) => x.reason === reason).length;
+  const notes = [
+    n('no-card') ? `${n('no-card')} left out: no Trello card` : '',
+    n('unknown') ? `${n('unknown')} left out: ${found ? 'task deleted' : 'finished tasks couldn\'t be looked up (offline?)'}` : '',
+    n('under') ? `${n('under')} left out: 10 minutes or less` : '',
+    running ? 'a timer is still running, so today is the time so far' : '',
+    withCards.cards.some((c) => !names[c]) ? 'some card names couldn\'t be read from Trello, so the task names are used' : '',
+  ].filter(Boolean);
+  toast(`Copied ${count} ${count === 1 ? 'entry' : 'entries'} for Claude.${notes.length ? ` ${notes.join('; ')}.` : ''}`);
 }
 
 function timeTarget(key, line) {
@@ -2538,6 +2599,7 @@ function wireView() {
         state.timeAddDay = btn.dataset.day; state.timeEdit = null;
         focusAfterRender = 'select[data-time-task]'; render({ force: true }); break;
       case 'time-add-save': saveTimeAdd(); break;
+      case 'time-claude': copyTimePrompt(btn.dataset.day || null); break;
       case 'toggle-subs': if (subsOpen.has(id)) subsOpen.delete(id); else subsOpen.add(id); render(); break;
       case 'toggle-section': {
         const key = btn.dataset.section;
