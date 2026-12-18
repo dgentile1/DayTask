@@ -113,7 +113,7 @@ const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', nu
  * skip a second row), in whole hours (wholeHours). A day's "split" time is added up across its tasks,
  * made whole hours, and shared as evenly as possible over `splitCount` cards picked at random from
  * `activeCards` (the same picks each time for the same day and cards). The comment lists the subtasks
- * worked on and the names of the other tasks whose time went to the card.
+ * worked on and the names of the tasks sent to the card by name (split tasks aren't named).
  *
  * `cardNames` maps a card's short link to its name in Trello (read when copying); `activeCards` are
  * [{ shortLink, name }], or null when they weren't read. A card with no name gets its task's.
@@ -180,7 +180,6 @@ export function claudeTimePrompt({ days, entries, tasks, now, tz, cardNames = {}
         shareHours(hours, picks.length).forEach((h, i) => {
           const b = bucket(picks[i].shortLink);
           b.extraHours += h;
-          for (const x of split.tasks) b.notes.add(x.title);
         });
       }
     }

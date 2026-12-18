@@ -298,7 +298,7 @@ test('Copy for Claude: a task with no card goes to the card picked for that day,
   assert.equal(wed.length, 2);
   const picked = pickCards(activeCards, 2, '2026-12-16|split').map((c) => c.shortLink);
   for (const l of wed) {
-    assert.match(l, /\| 2h \| Team meeting, Tracker upkeep \|$/);
+    assert.match(l, /\| 2h \|  \|$/); // split tasks aren't named in the comment
     assert.ok(picked.some((c) => l.includes(c)));
   }
   assert.ok(wed.some((l) => /Coach [ABC]/.test(l)));
@@ -306,7 +306,7 @@ test('Copy for Claude: a task with no card goes to the card picked for that day,
 
   // Split time onto a card that has its own time that day: one row, hours added.
   const one = claudeTimePrompt({ days: ['2026-12-16'], entries: e, tasks, now, tz: TZ, assign, activeCards: [{ shortLink: 'CcCc1111', name: 'EM002 - Card' }], splitCount: 2 });
-  assert.deepEqual(one.text.split('\n').filter((l) => l.startsWith('| https://')), ['| https://trello.com/c/CcCc1111 | EM002 - Card | 12/16/2026 | 4h | Team meeting, Tracker upkeep |']);
+  assert.deepEqual(one.text.split('\n').filter((l) => l.startsWith('| https://')), ['| https://trello.com/c/CcCc1111 | EM002 - Card | 12/16/2026 | 4h |  |']);
 
   // Active cards not read: the split time is left out, and says why.
   const none = claudeTimePrompt({ days: ['2026-12-16'], entries: e, tasks, now, tz: TZ, assign, activeCards: null });
