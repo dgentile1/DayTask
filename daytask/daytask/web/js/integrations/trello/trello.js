@@ -201,14 +201,15 @@ export function claudeTimePrompt({ days, entries, tasks, now, tz, cardNames = {}
   const text = `Add my time entries to Trello using each card's "Time Tracking" → "Add time" button. Save each entry as you go, then give me a summary at the end.
 
 RULES
-1. Find each card by the link I give. If a link doesn't open, or the card title doesn't match the name I wrote, skip it and tell me.
-2. If the card already shows time from me on that date, skip it and tell me.
-3. Only use "Add time". Don't use "Start timer" or "Edit time", and don't change anything else on the card (members, labels, fields, comments, checklists).
+1. Find each card by the link I give. If a link doesn't open, or the card title doesn't match the name I wrote, skip it and tell me. An archived card is fine: add the time to it like any other card, and leave it archived (don't send it back to the board, restore or move it).
+2. Before adding, open the card's "Time Tracking" → "Edit time" and look at the entries already there. If there's already an entry from me on that date, don't add another: skip it and tell me what's there (date, time, comment).
+3. Use "Add time" to add entries. Use "Edit time" only to look: never change or delete an entry there. Don't use "Start timer", and don't change anything else on the card (members, labels, fields, comments, checklists).
 4. Time is always whole hours, written like 4h. Enter it exactly as written. Never enter 0h. If a time is 0h, blank, or not a whole number of hours, skip that entry and tell me.
 5. Set the Date box to the date given (MM/DD/YYYY). Don't round, combine or split entries.
 6. Put my comment in the Comment box exactly as written. If I left it blank, leave the box empty.
-7. If something looks wrong (an error, a date that won't stick, the card's total not going up), stop and tell me. Don't retry by adding the entry again.
-8. When you're done, give me a table of what was added (card, date, time, comment) and a list of anything you skipped and why.
+7. After saving, open "Edit time" again and check there's exactly one entry from me on that date, with that time. If there are two or more, or none, stop and tell me; don't delete or change anything to fix it.
+8. If something looks wrong (an error, a date that won't stick, the card's total not going up), stop and tell me. Don't retry by adding the entry again.
+9. When you're done, give me a table of what was added (card, date, time, comment) and a list of anything you skipped and why.
 
 ENTRIES (${heading})
 | Card link | Card name | Date | Time | Comment |

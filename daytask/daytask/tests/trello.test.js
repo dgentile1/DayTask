@@ -208,8 +208,11 @@ test('Copy for Claude: one row per card per day, on its exact date, in the templ
   assert.equal(r.running, false);
   assert.deepEqual(r.skipped.map((x) => [x.day, x.title, x.reason]).sort(), [['2026-12-15', 'Plain task', 'no-card'], ['2026-12-15', 'Quick card', 'under']]);
   assert.ok(r.text.startsWith('Add my time entries to Trello using each card\'s "Time Tracking" → "Add time" button.'));
-  assert.match(r.text, /2\. If the card already shows time from me on that date, skip it and tell me\./);
-  assert.match(r.text, /8\. When you're done, give me a table/);
+  assert.match(r.text, /2\. Before adding, open the card's "Time Tracking" → "Edit time" and look at the entries already there\. If there's already an entry from me on that date, don't add another/);
+  assert.match(r.text, /3\. Use "Add time" to add entries\. Use "Edit time" only to look: never change or delete an entry there\./);
+  assert.match(r.text, /7\. After saving, open "Edit time" again and check there's exactly one entry from me on that date, with that time\./);
+  assert.match(r.text, /9\. When you're done, give me a table/);
+  assert.match(r.text, /An archived card is fine: add the time to it like any other card, and leave it archived/);
   assert.ok(r.text.endsWith(`ENTRIES (week of 12/14/2026)
 | Card link | Card name | Date | Time | Comment |
 |---|---|---|---|---|
