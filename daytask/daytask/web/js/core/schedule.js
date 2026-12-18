@@ -35,6 +35,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   holidays: [],              // yearly days off: [{ name, month, kind: 'date', day }] or
                              //                  [{ name, month, kind: 'weekday', nth: 1-4 | -1 (last), weekday: 0-6 }]
   noteCategories: [],        // meeting-note categories: [{ id, name }], in the order you set
+  timeAssign: {},            // Time tab: where a task's time goes on a day, for Copy for Claude:
+                             //   { 'YYYY-MM-DD': { taskId: 'split' | '<Trello card short link>' } }
+  splitCards: 2,             // ...and how many random active cards a day's "split" time is shared between
 });
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -96,7 +99,26 @@ export function normalizeSettings(raw = {}) {
   s.daysOff = normalizeDaysOff(s.daysOff);
   s.holidays = normalizeHolidays(s.holidays);
   s.noteCategories = normalizeNoteCategories(s.noteCategories);
+  s.timeAssign = normalizeTimeAssign(s.timeAssign);
+  s.splitCards = mins(s.splitCards, 1, 10, DEFAULT_SETTINGS.splitCards);
   return s;
+}
+
+/** Time tab card choices: valid days and values only, the newest 120 days that have any. */
+const ASSIGN_VALUE = /^(split|[A-Za-z0-9]{8}|[0-9a-f]{24})$/;
+function normalizeTimeAssign(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  const days = Object.keys(raw).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().reverse();
+  for (const d of days) {
+    const day = {};
+    for (const [taskId, v] of Object.entries(raw[d] || {})) {
+      if (typeof taskId === 'string' && taskId.length <= 64 && typeof v === 'string' && ASSIGN_VALUE.test(v)) day[taskId] = v;
+    }
+    if (Object.keys(day).length) out[d] = day;
+    if (Object.keys(out).length === 120) break;
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- your own lists (categories)

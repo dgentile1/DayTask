@@ -605,6 +605,10 @@ li.sub .sub-title-btn { flex: 1; min-width: 0; }
 .timer-btn.sub-timer { padding: 0 7px; font-size: .74rem; margin-top: 2px; }
 li.sub .timer-btn { align-self: flex-start; }
 .time-row.time-sub { padding-left: 14px; }
+.time-assign { padding: 0 0 4px 14px; }
+.time-assign select { max-width: 100%; font-size: .85rem; color: var(--muted); background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: 2px 6px; }
+.panel .time-split-count { display: block; font-size: .9rem; color: var(--ink); }
+.panel .time-split-count input { display: inline-block; width: 56px; margin: 0 4px; padding: 3px 6px; }
 .time-row.time-sub .time-title { color: var(--muted); }
 .sub-mark { color: var(--muted); }
 .time-none { color: var(--muted); padding: 2px 6px; }

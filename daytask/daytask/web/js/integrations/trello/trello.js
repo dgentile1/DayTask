@@ -71,29 +71,73 @@ export function wholeHours(seconds) {
 /** Text for one table cell: one line, no "|" (it would split the cell). */
 const cell = (s) => String(s ?? '').replace(/\s+/g, ' ').replace(/\|/g, '/').trim();
 
+/** The board and lists "Split between active cards" picks from (names as in Trello; case and spacing don't matter). */
+export const ACTIVE_BOARD = 'Development';
+export const ACTIVE_LISTS = Object.freeze([
+  'Coach Configs In Progress', 'Ready for Peer Review', 'Peer Review in Progress', 'Peer Review Fixes',
+  'Corrections & Improvements', 'Back from Testing', 'Passed Testing',
+]);
+
+/** `count` cards from `pool`, picked at random but the same each time for the same day and pool. */
+export function pickCards(pool, count, seedText) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < seedText.length; i++) h = Math.imul(h ^ seedText.charCodeAt(i), 16777619);
+  let a = h >>> 0;
+  const rand = () => { // mulberry32
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const list = [...pool].sort((x, y) => (x.shortLink < y.shortLink ? -1 : x.shortLink > y.shortLink ? 1 : 0));
+  for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [list[i], list[j]] = [list[j], list[i]]; }
+  return list.slice(0, Math.max(0, count));
+}
+
+/** `hours` shared as evenly as whole hours allow over `n` parts, larger parts first: 5 over 2 → [3, 2]. */
+export function shareHours(hours, n) {
+  if (n <= 0 || hours <= 0) return [];
+  const k = Math.min(n, hours);
+  return Array.from({ length: k }, (_, i) => Math.floor(hours / k) + (i < hours % k ? 1 : 0));
+}
+
+const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
+
 /**
- * The prompt to paste into Claude (with Claude in Chrome) that adds the time on `days` to each linked
- * Trello card with its "Time Tracking" → "Add time" button, each on the exact date it was tracked.
- * A card's time on a day is its task plus its subtasks, in whole hours (wholeHours). The comment lists
- * the subtasks that had time that day. `cardNames` maps a card's short link to its name in Trello
- * (read when copying); a card missing from it gets the task's name.
- * Returns { text, count, cards, skipped, running }: text is null when there's nothing to enter; cards are
- * the short links in it. skipped lists time left out: { day, taskId, title, context, seconds, reason } with reason
- * 'no-card' (the task has no linked card), 'unknown' (the task isn't in `tasks`: finished on an earlier
- * day and not looked up, or deleted) or 'under' (10 minutes or less). running is true when a timer
- * still running is counted (its time so far).
- * @param {{days: string[], entries: object[], tasks: object[], now: Date, tz: string, cardNames?: object}} p
+ * The prompt to paste into Claude (with Claude in Chrome) that adds the time on `days` to Trello cards
+ * with each card's "Time Tracking" → "Add time" button, each on the exact date it was tracked.
+ *
+ * Where a task's time goes on a day: its own linked card; otherwise what `assign[day][taskId]` says on
+ * the Time tab: a card's short link, or 'split'. A task's subtasks go with it. One row per card per day
+ * (several tasks on one card are added up, so Claude's "already has time on that date" check doesn't
+ * skip a second row), in whole hours (wholeHours). A day's "split" time is added up across its tasks,
+ * made whole hours, and shared as evenly as possible over `splitCount` cards picked at random from
+ * `activeCards` (the same picks each time for the same day and cards). The comment lists the subtasks
+ * worked on and the names of the other tasks whose time went to the card.
+ *
+ * `cardNames` maps a card's short link to its name in Trello (read when copying); `activeCards` are
+ * [{ shortLink, name }], or null when they weren't read. A card with no name gets its task's.
+ * Returns { text, count, cards, skipped, running, splitUsed }: text is null when there's nothing to
+ * enter; cards are the short links in it. skipped lists time left out: { day, taskId, title, context,
+ * seconds, reason } with reason 'no-card' (no card for it), 'unknown' (the task isn't in `tasks` and
+ * has no choice on the Time tab: finished on an earlier day and not looked up, or deleted), 'under'
+ * (10 minutes or less) or 'no-active-cards' (split time, but no active cards were read). running is
+ * true when a timer still running is counted (its time so far). splitUsed: some time is to be split.
+ * @param {{days: string[], entries: object[], tasks: object[], now: Date, tz: string, cardNames?: object,
+ *   assign?: object, activeCards?: object[]|null, splitCount?: number}} p
  */
-export function claudeTimePrompt({ days, entries, tasks, now, tz, cardNames = {} }) {
+export function claudeTimePrompt({ days, entries, tasks, now, tz, cardNames = {}, assign = {}, activeCards = null, splitCount = 2 }) {
   const totals = dayTotals(entries || [], now, tz);
   const today = localParts(now, tz).date;
   const runningIds = new Set(runningEntries(entries || []).map((e) => e.taskId));
   const byId = new Map((tasks || []).map((t) => [t.id, t]));
+  const activeNames = new Map((activeCards || []).map((c) => [c.shortLink, c.name]));
   const sorted = [...days].sort();
   const rows = [];
   const cards = new Set();
   const skipped = [];
   let running = false;
+  let splitUsed = false;
   for (const day of sorted) {
     const perTask = new Map();
     for (const x of Object.values(totals[day] || {})) {
@@ -103,26 +147,57 @@ export function claudeTimePrompt({ days, entries, tasks, now, tz, cardNames = {}
       else if (x.seconds >= 60) p.subs.push(x);
       perTask.set(x.taskId, p);
     }
-    const dayRows = [];
+    const buckets = new Map(); // card -> { seconds, extraHours, notes: Set, fallback, tasks: [] }
+    const bucket = (card) => buckets.get(card) || buckets.set(card, { seconds: 0, extraHours: 0, notes: new Set(), fallback: null, tasks: [] }).get(card);
+    const split = { seconds: 0, tasks: [] };
     for (const [taskId, p] of perTask) {
       if (p.seconds < 60) continue; // under a minute: nothing worth mentioning
       const t = byId.get(taskId);
       const title = t?.title ?? p.title ?? 'Task';
-      if (!t?.trelloCard) { skipped.push({ day, taskId, title, context: t?.context ?? p.context, seconds: p.seconds, reason: t ? 'no-card' : 'unknown' }); continue; }
-      const hours = wholeHours(p.seconds);
-      if (!hours) { skipped.push({ day, taskId, title, context: t.context ?? p.context, seconds: p.seconds, reason: 'under' }); continue; }
-      if (day === today && runningIds.has(taskId)) running = true;
-      const subTitle = (x) => (t.subtasks || []).find((st) => st.id === x.subtaskId)?.title ?? x.title;
-      const comment = p.subs.map(subTitle).filter(Boolean)
-        .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true })).join(', ');
-      const name = cardNames[t.trelloCard] || title;
-      dayRows.push({ name, card: t.trelloCard, line: `| ${trelloCardUrl(t.trelloCard)} | ${cell(name)} | ${usDate(day)} | ${hours}h | ${cell(comment)} |` });
+      const item = { day, taskId, title, context: t?.context ?? p.context, seconds: p.seconds };
+      const target = t?.trelloCard || assign?.[day]?.[taskId] || null;
+      if (!target) { skipped.push({ ...item, reason: t ? 'no-card' : 'unknown' }); continue; }
+      const live = day === today && runningIds.has(taskId);
+      if (target === 'split') { split.seconds += p.seconds; split.tasks.push({ ...item, live }); continue; }
+      const b = bucket(target);
+      b.seconds += p.seconds;
+      b.tasks.push({ ...item, live });
+      if (t?.trelloCard === target) {
+        b.fallback = title;
+        for (const x of p.subs) b.notes.add((t.subtasks || []).find((st) => st.id === x.subtaskId)?.title ?? x.title);
+      } else {
+        b.notes.add(title);
+      }
     }
-    dayRows.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
+    if (split.tasks.length) {
+      splitUsed = true;
+      const hours = wholeHours(split.seconds);
+      const picks = hours && activeCards?.length ? pickCards(activeCards, Math.min(splitCount, hours), `${day}|split`) : [];
+      if (!hours) skipped.push(...split.tasks.map(({ live, ...x }) => ({ ...x, reason: 'under' })));
+      else if (!picks.length) skipped.push(...split.tasks.map(({ live, ...x }) => ({ ...x, reason: 'no-active-cards' })));
+      else {
+        if (split.tasks.some((x) => x.live)) running = true;
+        shareHours(hours, picks.length).forEach((h, i) => {
+          const b = bucket(picks[i].shortLink);
+          b.extraHours += h;
+          for (const x of split.tasks) b.notes.add(x.title);
+        });
+      }
+    }
+    const dayRows = [];
+    for (const [card, b] of buckets) {
+      const hours = wholeHours(b.seconds) + b.extraHours;
+      if (!hours) { skipped.push(...b.tasks.map(({ live, ...x }) => ({ ...x, reason: 'under' }))); continue; }
+      if (b.tasks.some((x) => x.live)) running = true;
+      const name = cardNames[card] || activeNames.get(card) || b.fallback || b.tasks[0]?.title || card;
+      const comment = [...b.notes].filter(Boolean).sort(byName).join(', ');
+      dayRows.push({ name, card, line: `| ${trelloCardUrl(card)} | ${cell(name)} | ${usDate(day)} | ${hours}h | ${cell(comment)} |` });
+    }
+    dayRows.sort((a, b) => byName(a.name, b.name));
     rows.push(...dayRows.map((r) => r.line));
     for (const r of dayRows) cards.add(r.card);
   }
-  if (!rows.length) return { text: null, count: 0, cards: [], skipped, running };
+  if (!rows.length) return { text: null, count: 0, cards: [], skipped, running, splitUsed };
   const heading = sorted.length === 1 ? usDate(sorted[0]) : `week of ${usDate(sorted[0])}`;
   const text = `Add my time entries to Trello using each card's "Time Tracking" → "Add time" button. Save each entry as you go, then give me a summary at the end.
 
@@ -141,5 +216,5 @@ ENTRIES (${heading})
 |---|---|---|---|---|
 ${rows.join('\n')}
 `;
-  return { text, count: rows.length, cards: [...cards], skipped, running };
+  return { text, count: rows.length, cards: [...cards], skipped, running, splitUsed };
 }

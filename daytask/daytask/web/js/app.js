@@ -16,7 +16,7 @@ import { renderMarkdown } from './core/markdown.js';
 import { GranolaMcp, registerClient, startDeviceSignIn, waitForApproval, refreshSignIn, revokeSignIn, runGranolaSync, granolaLoginStore, withGranolaLock } from './integrations/granola/mcp.js';
 import { runSkylightImport, planSkylightSync, syncFingerprintsToCheck, titleFingerprint, noteFingerprint, splitSkylightNote } from './integrations/skylight/importer.js';
 import { createSkylightPusher, skylightChoreRef, tasksDoneInSkylight, tasksReopenedInSkylight, doneFingerprint } from './integrations/skylight/push.js';
-import { parseTrelloCardUrl, trelloCardUrl, fillFromCard, cardDaySeconds, formatHm, claudeTimePrompt } from './integrations/trello/trello.js';
+import { parseTrelloCardUrl, trelloCardUrl, fillFromCard, cardDaySeconds, formatHm, claudeTimePrompt, ACTIVE_BOARD, ACTIVE_LISTS } from './integrations/trello/trello.js';
 import { host } from './host.js';
 import { WEB_VERSION } from './version.js';
 import { applyTheme, applyCachedTheme, activeTheme, onThemeChange } from './theme.js';
@@ -1677,6 +1677,8 @@ function timeHtml() {
         : `<button class="time-val" data-act="time-edit" data-day="${d}" data-key="${esc(x.key)}" title="Change this time"${live ? ` data-live-time="${esc(x.key)}"` : ''}>${esc(formatDuration(x.seconds, { seconds: live }))}</button>`}
     </li>`;
   };
+  lookUpWeekTasks(days, totals);
+  const weekCards = cardsWorkedOn(days, totals);
   const dayBlocks = days.map((d) => {
     const lines = Object.values(totals[d] || {})
       .filter((x) => x.seconds > 0 || (runKeys.has(x.key) && d === today))
@@ -1688,7 +1690,7 @@ function timeHtml() {
       const own = g.own || { key: timeKey(g.taskId), taskId: g.taskId, subtaskId: null, seconds: 0, ...timeLineInfo({ taskId: g.taskId, title: g.subs[0]?.taskTitle }) };
       const ownRow = g.own ? lineRow(own, d, false)
         : `<li class="time-row"><span class="time-title"><span class="ctx-dot ctx-${esc(own.context || 'none')}"></span>${esc(g.subs[0]?.taskTitle ?? own.title)}</span><span class="time-none">–</span></li>`;
-      return ownRow + g.subs.sort((a, b) => b.seconds - a.seconds).map((x) => lineRow(x, d, true)).join('');
+      return ownRow + assignRow(g.taskId, own.title, own.context, d, weekCards) + g.subs.sort((a, b) => b.seconds - a.seconds).map((x) => lineRow(x, d, true)).join('');
     }).join('');
     const addOpen = state.timeAddDay === d;
     // Choices for "+ Add time": open Work tasks and their open subtasks, plus Work time already on this week. A to Z.
@@ -1724,16 +1726,82 @@ function timeHtml() {
     </div>
     <div class="time-week-row"><p class="time-week-total">Week total <strong>${esc(formatDuration(weekTotal))}</strong></p>${cardTimeOn(days) ? `<button class="plain" data-act="time-claude" title="Copy a prompt for Claude that enters this week's Trello time, each on its own day">Copy for Claude</button>` : ''}</div>
     ${taskTotals ? `<details class="time-by-task"${state.timeByTaskOpen ? ' open' : ''}><summary>By task</summary><ul>${taskTotals}</ul></details>` : ''}
-    <p class="hint" style="margin:0">Tap a time to correct it. Subtasks have their own times, shown under their task. A timer still running when work hours end stops by itself at that time. Copy for Claude copies a prompt to paste into Claude in your browser: it enters the time on each Trello card, on the day it was tracked.</p>
+    ${days.some((d) => Object.values(state.settings.timeAssign?.[d] || {}).includes('split')) ? `<label class="time-split-count">Split time goes to
+      <input type="number" min="1" max="10" step="1" data-split-cards value="${esc(String(state.settings.splitCards ?? 2))}" aria-label="How many active cards split time is shared between"> random active cards each day</label>` : ''}
+    <p class="hint" style="margin:0">Tap a time to correct it. Subtasks have their own times, shown under their task. A timer still running when work hours end stops by itself at that time. Copy for Claude copies a prompt to paste into Claude in your browser: it enters the time on each Trello card, on the day it was tracked. For a task with no card, pick under it where that day's time goes: a card, or split between active cards (in the ${esc(ACTIVE_LISTS.length)} working lists on the ${esc(ACTIVE_BOARD)} board).</p>
   </div>
   ${dayBlocks}`;
 }
 
 /** The Claude prompt for the Trello time on `days` (see claudeTimePrompt). */
-const cardTimePrompt = (days, { tasks = state.tasks, cardNames } = {}) =>
-  claudeTimePrompt({ days, entries: state.entries, tasks, now: new Date(), tz: tz(), cardNames });
-/** Show Copy for Claude: time on a card, or on a Work task finished on an earlier day (it may have one: looked up when copying). */
-const cardTimeOn = (days) => { const r = cardTimePrompt(days); return r.count > 0 || r.skipped.some((x) => x.reason === 'unknown' && x.context === 'work'); };
+const cardTimePrompt = (days, { tasks = [...state.tasks, ...[...lookedUp.values()].filter(Boolean)], cardNames, activeCards = null } = {}) =>
+  claudeTimePrompt({ days, entries: state.entries, tasks, now: new Date(), tz: tz(), cardNames, activeCards,
+    assign: state.settings.timeAssign || {}, splitCount: state.settings.splitCards ?? 2 });
+/** Show Copy for Claude: time on a card or to split, or on a Work task finished on an earlier day (it may have one: looked up when copying). */
+const cardTimeOn = (days) => {
+  const r = cardTimePrompt(days);
+  return r.count > 0 || r.splitUsed || r.skipped.some((x) => x.reason === 'unknown' && x.context === 'work');
+};
+
+// Tasks finished on an earlier day aren't loaded; the Time tab looks up the ones with time in the
+// week shown (in the background), so it knows their cards. id -> task, or null if there's none.
+const lookedUp = new Map();
+const lookupTried = new Map(); // id -> when a failed lookup was tried (tried again after a minute)
+const knownTask = (id) => find(id) || lookedUp.get(id) || null;
+function lookUpWeekTasks(days, totals) {
+  const now = Date.now();
+  const ids = [...new Set(days.flatMap((d) => Object.values(totals[d] || {}).map((x) => x.taskId)))]
+    .filter((id) => !find(id) && !lookedUp.has(id) && !(now - (lookupTried.get(id) || 0) < 60000));
+  if (!ids.length) return;
+  for (const id of ids) lookupTried.set(id, now);
+  lookUpTasks(ids).then((found) => {
+    if (!found) return; // offline: tried again later
+    for (const id of ids) lookedUp.set(id, found.find((t) => t.id === id) || null);
+    if (state.view === 'time') render({ force: true });
+  });
+}
+
+/** Trello cards with time on `days` (from their linked tasks), A to Z: [{ card, label }]. */
+function cardsWorkedOn(days, totals) {
+  const out = new Map();
+  for (const d of days) for (const x of Object.values(totals[d] || {})) {
+    const t = knownTask(x.taskId);
+    if (t?.trelloCard && x.seconds > 0 && !out.has(t.trelloCard)) out.set(t.trelloCard, t.title);
+  }
+  return [...out].map(([card, label]) => ({ card, label })).sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base', numeric: true }));
+}
+
+/** Under a task with no card of its own (not Home): where its time on day `d` goes for Copy for Claude. */
+function assignRow(taskId, title, context, d, weekCards) {
+  const t = knownTask(taskId);
+  if (t?.trelloCard || (t?.context ?? context) === 'home') return '';
+  const cur = state.settings.timeAssign?.[d]?.[taskId] || '';
+  const opts = [{ v: '', label: 'Not sent to Trello' }, { v: 'split', label: 'Split between active cards' },
+    ...weekCards.map((c) => ({ v: c.card, label: c.label }))];
+  if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, label: [...state.tasks, ...lookedUp.values()].find((x) => x?.trelloCard === cur)?.title ?? `Card ${cur}` });
+  return `<li class="time-assign"><select data-time-assign data-day="${d}" data-task="${esc(taskId)}" aria-label="Trello card for ${esc(title)} on ${esc(formatDay(d))}">
+    ${opts.map((o) => `<option value="${esc(o.v)}"${o.v === cur ? ' selected' : ''}>${o.v && o.v !== 'split' ? '→ ' : ''}${esc(o.label)}</option>`).join('')}</select></li>`;
+}
+
+/** Save where a task's time on a day goes (value '' = nowhere). */
+function setTimeAssign(day, taskId, value) {
+  const all = { ...(state.settings.timeAssign || {}) };
+  const forDay = { ...(all[day] || {}) };
+  if (value) forDay[taskId] = value; else delete forDay[taskId];
+  if (Object.keys(forDay).length) all[day] = forDay; else delete all[day];
+  const next = normalizeSettings({ ...state.settings, timeAssign: all });
+  state.settings = next;
+  render({ force: true });
+  guarded(() => db.saveSettings(next));
+}
+
+/** The active cards to split time between, from Trello: { cards, missingLists } or { error }. */
+async function activeCardsFromTrello() {
+  try {
+    return await Promise.race([store.trelloActiveCards(ACTIVE_BOARD, [...ACTIVE_LISTS]),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('Trello took too long')), 12000))]);
+  } catch (err) { return { error: err.message || 'Trello request failed' }; }
+}
 
 /** Finished tasks from earlier days, read from the database (only open tasks and today's done ones are loaded). null if it can't be read. */
 async function lookUpTasks(ids) {
@@ -1773,10 +1841,15 @@ async function copyTimePrompt(day) {
   toast('Getting the cards from Trello…');
   // Tasks finished on an earlier day aren't loaded: read them, for their card links.
   const found = await lookUpTasks(missing);
-  const tasks = [...state.tasks, ...(found || [])];
-  const withCards = cardTimePrompt(days, { tasks });
-  const names = await trelloCardNames(withCards.cards);
-  const { text, count, skipped, running } = cardTimePrompt(days, { tasks, cardNames: names });
+  for (const t of found || []) lookedUp.set(t.id, t);
+  const tasks = [...state.tasks, ...[...lookedUp.values()].filter(Boolean)];
+  // Split time: read the active cards from Trello (only when some time is to be split).
+  const active = cardTimePrompt(days, { tasks }).splitUsed ? await activeCardsFromTrello() : null;
+  const activeCards = active?.cards ?? null;
+  const withCards = cardTimePrompt(days, { tasks, activeCards });
+  const activeNames = new Set((activeCards || []).map((c) => c.shortLink));
+  const names = await trelloCardNames(withCards.cards.filter((c) => !activeNames.has(c)));
+  const { text, count, skipped, running } = cardTimePrompt(days, { tasks, cardNames: names, activeCards });
   if (!text) { toast(`No time on Trello cards to enter.${found ? '' : ' Tasks finished on earlier days couldn\'t be looked up: are you online?'}`); return; }
   if (!(await copyText(text))) { toast('Couldn\'t copy to the clipboard.'); return; }
   const n = (reason) => skipped.filter((x) => x.reason === reason).length;
@@ -1784,8 +1857,10 @@ async function copyTimePrompt(day) {
     n('no-card') ? `${n('no-card')} left out: no Trello card` : '',
     n('unknown') ? `${n('unknown')} left out: ${found ? 'task deleted' : 'finished tasks couldn\'t be looked up (offline?)'}` : '',
     n('under') ? `${n('under')} left out: 10 minutes or less` : '',
+    n('no-active-cards') ? `${n('no-active-cards')} left out: no active cards to split between (${active?.error || `none in those lists on ${ACTIVE_BOARD}`})` : '',
+    active?.missingLists?.length ? `lists not found on ${ACTIVE_BOARD}: ${active.missingLists.join(', ')}` : '',
     running ? 'a timer is still running, so today is the time so far' : '',
-    withCards.cards.some((c) => !names[c]) ? 'some card names couldn\'t be read from Trello, so the task names are used' : '',
+    withCards.cards.some((c) => !names[c] && !activeNames.has(c)) ? 'some card names couldn\'t be read from Trello, so the task names are used' : '',
   ].filter(Boolean);
   toast(`Copied ${count} ${count === 1 ? 'entry' : 'entries'} for Claude.${notes.length ? ` ${notes.join('; ')}.` : ''}`);
 }
@@ -2731,6 +2806,14 @@ function wireView() {
 
   view.addEventListener('change', (e) => {
     const el = e.target;
+    if (el.matches('select[data-time-assign]')) { setTimeAssign(el.dataset.day, el.dataset.task, el.value); return; }
+    if (el.matches('input[data-split-cards]')) {
+      const next = normalizeSettings({ ...state.settings, splitCards: el.value });
+      state.settings = next;
+      render({ force: true });
+      guarded(() => db.saveSettings(next));
+      return;
+    }
     if (el.matches('select[data-note-cat]')) {
       setNoteCategory(el.dataset.noteCat, el.value || null);
       if (!state.noteOpen) render({ force: true }); // the list: counts, the pill, and the note may leave this category

@@ -148,6 +148,8 @@ const invokeSkylight = (body) => invokeFunction('skylight', 'Skylight', body);
 
 /** A Trello card's name and description: { id, shortLink, name, desc, url, closed }. Through the `trello` Edge Function. */
 export const trelloCard = async (card) => (await invokeFunction('trello', 'Trello', { action: 'card', card })).card;
+/** Open cards in the named lists of the named board: { board, cards: [{ shortLink, name, list }], missingLists }. */
+export const trelloActiveCards = async (board, lists) => invokeFunction('trello', 'Trello', { action: 'activeCards', board, lists });
 
 /** Calls one of DayTask's Edge Functions. Errors carry the function's own message and `retry` (worth trying again later). */
 async function invokeFunction(name, label, body) {

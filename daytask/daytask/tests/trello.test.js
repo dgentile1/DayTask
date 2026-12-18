@@ -2,8 +2,8 @@
 // on the card), and the `trello` Edge Function's call to Trello (against a fake Trello).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTrelloCardUrl, trelloCardUrl, fillFromCard, cardDaySeconds, formatHm, claudeTimePrompt, wholeHours, usDate } from '../web/js/integrations/trello/trello.js';
-import { fetchCard, checkCardRef } from '../supabase/functions/trello/trello.js';
+import { parseTrelloCardUrl, trelloCardUrl, fillFromCard, cardDaySeconds, formatHm, claudeTimePrompt, wholeHours, usDate, pickCards, shareHours, ACTIVE_LISTS } from '../web/js/integrations/trello/trello.js';
+import { fetchCard, checkCardRef, fetchActiveCards, sameName } from '../supabase/functions/trello/trello.js';
 import { startTimer, stopTimer, setDayTotal, applyChanges } from '../web/js/core/timer.js';
 import { buildTodayView, scheduleState, normalizeSettings } from '../web/js/core/schedule.js';
 
@@ -254,6 +254,79 @@ test('Copy for Claude: a card task finished on an earlier day needs looking up, 
   assert.deepEqual(after.skipped.map((x) => [x.taskId, x.reason]), [['H', 'no-card']]);
 });
 
+test('Split between active cards: random but repeatable picks, hours shared evenly', () => {
+  const pool = ['aaaa1111', 'bbbb2222', 'cccc3333', 'dddd4444', 'eeee5555'].map((shortLink) => ({ shortLink, name: shortLink }));
+  const a = pickCards(pool, 2, '2026-12-15|split');
+  assert.equal(a.length, 2);
+  assert.notEqual(a[0].shortLink, a[1].shortLink);
+  assert.deepEqual(pickCards([...pool].reverse(), 2, '2026-12-15|split'), a); // same day, same cards: same picks
+  const picks = new Set(['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-21'].map((d) => pickCards(pool, 1, `${d}|split`)[0].shortLink));
+  assert.ok(picks.size > 1, 'different days pick different cards');
+  assert.equal(pickCards(pool, 9, 'x').length, 5);
+  assert.deepEqual(shareHours(5, 2), [3, 2]);
+  assert.deepEqual(shareHours(3, 2), [2, 1]);
+  assert.deepEqual(shareHours(1, 2), [1]);
+  assert.deepEqual(shareHours(6, 3), [2, 2, 2]);
+  assert.deepEqual(shareHours(0, 2), []);
+});
+
+test('Copy for Claude: a task with no card goes to the card picked for that day, or is split', () => {
+  const C = { id: 'C', title: 'Card task', context: 'work' };
+  const M = { id: 'M', title: 'Team meeting', context: 'work' };
+  const P = { id: 'P', title: 'Tracker upkeep', context: 'cat-proj' };
+  const tasks = [{ ...C, trelloCard: 'CcCc1111', subtasks: [] }, { ...M }, { ...P }];
+  let e = [];
+  const work = (task, d, from, to) => {
+    e = applyChanges(e, startTimer(e, task, cst(d, from), TZ, newId));
+    e = applyChanges(e, stopTimer(e, cst(d, to), TZ, newId));
+  };
+  work(C, '2026-12-15', '08:00', '09:20'); // 1:20 on the card itself
+  work(M, '2026-12-15', '09:30', '10:15'); // 0:45 meeting, assigned to that card: 2:05 → 2h, one row
+  work(M, '2026-12-16', '09:00', '10:30'); // Wed: 1:30 meeting, split
+  work(P, '2026-12-16', '11:00', '13:00'); //      2:00 tracker, split: 3:30 → 4h over 2 cards → 2h + 2h
+  work(M, '2026-12-17', '09:00', '10:00'); // Thu: 1:00 meeting, no choice: left out
+  const now = cst('2026-12-18', '08:00');
+  const days = ['2026-12-15', '2026-12-16', '2026-12-17'];
+  const assign = { '2026-12-15': { M: 'CcCc1111' }, '2026-12-16': { M: 'split', P: 'split' } };
+  const activeCards = [{ shortLink: 'AaAa0001', name: 'Coach A' }, { shortLink: 'AaAa0002', name: 'Coach B' }, { shortLink: 'AaAa0003', name: 'Coach C' }];
+
+  const r = claudeTimePrompt({ days, entries: e, tasks, now, tz: TZ, assign, activeCards, splitCount: 2, cardNames: { CcCc1111: 'EM002 - Card' } });
+  assert.equal(r.splitUsed, true);
+  const rows = r.text.split('\n').filter((l) => l.startsWith('| https://'));
+  assert.deepEqual(rows.filter((l) => l.includes('12/15/2026')), ['| https://trello.com/c/CcCc1111 | EM002 - Card | 12/15/2026 | 2h | Team meeting |']);
+  const wed = rows.filter((l) => l.includes('12/16/2026'));
+  assert.equal(wed.length, 2);
+  const picked = pickCards(activeCards, 2, '2026-12-16|split').map((c) => c.shortLink);
+  for (const l of wed) {
+    assert.match(l, /\| 2h \| Team meeting, Tracker upkeep \|$/);
+    assert.ok(picked.some((c) => l.includes(c)));
+  }
+  assert.ok(wed.some((l) => /Coach [ABC]/.test(l)));
+  assert.deepEqual(r.skipped.map((x) => [x.day, x.taskId, x.reason]), [['2026-12-17', 'M', 'no-card']]);
+
+  // Split time onto a card that has its own time that day: one row, hours added.
+  const one = claudeTimePrompt({ days: ['2026-12-16'], entries: e, tasks, now, tz: TZ, assign, activeCards: [{ shortLink: 'CcCc1111', name: 'EM002 - Card' }], splitCount: 2 });
+  assert.deepEqual(one.text.split('\n').filter((l) => l.startsWith('| https://')), ['| https://trello.com/c/CcCc1111 | EM002 - Card | 12/16/2026 | 4h | Team meeting, Tracker upkeep |']);
+
+  // Active cards not read: the split time is left out, and says why.
+  const none = claudeTimePrompt({ days: ['2026-12-16'], entries: e, tasks, now, tz: TZ, assign, activeCards: null });
+  assert.equal(none.text, null);
+  assert.equal(none.splitUsed, true);
+  assert.deepEqual(none.skipped.map((x) => [x.taskId, x.reason]).sort(), [['M', 'no-active-cards'], ['P', 'no-active-cards']]);
+
+  // A task finished on an earlier day (not loaded) still goes where it was assigned.
+  const gone = claudeTimePrompt({ days: ['2026-12-15'], entries: e, tasks: [{ ...C, trelloCard: 'CcCc1111' }], now, tz: TZ, assign });
+  assert.match(gone.text, /\| 12\/15\/2026 \| 2h \| Team meeting \|/);
+});
+
+test('Time tab card choices are kept in settings, tidied', () => {
+  const s = normalizeSettings({ timeAssign: { '2026-12-15': { M: 'split', P: 'CcCc1111', X: 'not a card!' }, '2026-12-16': {}, junk: { M: 'split' } }, splitCards: 'lots' });
+  assert.deepEqual(s.timeAssign, { '2026-12-15': { M: 'split', P: 'CcCc1111' } });
+  assert.equal(s.splitCards, 2);
+  assert.equal(normalizeSettings({ splitCards: 40 }).splitCards, 10);
+  assert.deepEqual(normalizeSettings({}).timeAssign, {});
+});
+
 test('Copy for Claude: a timer still running today counts its time so far, and says so', () => {
   const A = { id: 'A', title: 'Card task', context: 'work' };
   let e = [];
@@ -261,4 +334,36 @@ test('Copy for Claude: a timer still running today counts its time so far, and s
   const r = claudeTimePrompt({ days: ['2026-12-08'], entries: e, tasks: [{ ...A, trelloCard: 'AbCd1234' }], now: cst('2026-12-08', '09:40'), tz: TZ });
   assert.equal(r.running, true);
   assert.match(r.text, /\| 12\/08\/2026 \| 1h \|/);
+});
+
+test('active cards: the open cards in the named lists of the named board', async () => {
+  const calls = [];
+  const boards = [{ id: 'b1', shortLink: 'BoArD001', name: 'Development Board' }, { id: 'b2', shortLink: 'BoArD002', name: 'Marketing' }];
+  const lists = [
+    { name: 'Coach Configs In Progress', cards: [{ shortLink: 'AaAa0001', name: 'Coach A' }] },
+    { name: 'Corrections and Improvements', cards: [{ shortLink: 'AaAa0002', name: 'Coach B' }, { shortLink: 'AaAa0003', name: 'Old', closed: true }] },
+    { name: 'Done', cards: [{ shortLink: 'AaAa0009', name: 'Shipped' }] },
+  ];
+  const fetchImpl = async (url, init = {}) => {
+    const u = new URL(url);
+    calls.push(u.pathname + u.search);
+    if (init.headers?.Authorization !== 'OAuth oauth_consumer_key="k123", oauth_token="t456"') return res(401, 'invalid key');
+    if (u.pathname === '/1/members/me/boards') return res(200, boards);
+    if (u.pathname === '/1/boards/BoArD001/lists') return res(200, lists);
+    return res(404, 'nope');
+  };
+  const r = await fetchActiveCards(LOGIN, 'Development', [...ACTIVE_LISTS], fetchImpl);
+  assert.equal(r.board, 'Development Board');
+  assert.deepEqual(r.cards, [
+    { shortLink: 'AaAa0001', name: 'Coach A', list: 'Coach Configs In Progress' },
+    { shortLink: 'AaAa0002', name: 'Coach B', list: 'Corrections and Improvements' },
+  ]);
+  assert.deepEqual(r.missingLists, ['Ready for Peer Review', 'Peer Review in Progress', 'Peer Review Fixes', 'Back from Testing', 'Passed Testing']);
+  assert.ok(calls.every((c) => !c.includes('k123') && !c.includes('t456')));
+  assert.equal(sameName('Corrections & Improvements'), sameName('corrections  and improvements'));
+
+  await assert.rejects(fetchActiveCards(LOGIN, 'Sales', ['Doing'], fetchImpl), /No open Trello board called "Sales" \(your boards: Development Board, Marketing\)/);
+  await assert.rejects(fetchActiveCards(LOGIN, '', ['Doing'], fetchImpl), /board name/);
+  await assert.rejects(fetchActiveCards(LOGIN, 'Development', [], fetchImpl), /1 to 20 list names/);
+  await assert.rejects(fetchActiveCards({ ...LOGIN, token: 'bad' }, 'Development', ['Doing'], fetchImpl), /refused the key or token/);
 });

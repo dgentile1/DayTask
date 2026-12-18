@@ -7,9 +7,11 @@
 //   TRELLO_ALLOWED_EMAILS       DayTask sign-in emails allowed to use this (comma separated)
 //
 // Card:  { action: "card", card: "<short link>" } -> { card: { id, shortLink, name, desc, url, closed } }
+// Active cards: { action: "activeCards", board: "<board name>", lists: ["<list name>", ...] }
+//   -> { board, cards: [{ shortLink, name, list }], missingLists: [...] }  (open cards in those lists)
 // It can answer { error } instead.
 import { createClient } from 'jsr:@supabase/supabase-js@2';
-import { fetchCard } from './trello.js';
+import { fetchCard, fetchActiveCards } from './trello.js';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -35,7 +37,7 @@ Deno.serve(async (req) => {
   if (!user) return reply(401, { error: 'Sign in to DayTask first.' });
   if (!allowed.includes((user.email || '').toLowerCase())) return reply(403, { error: 'This DayTask account may not use the Trello link.' });
 
-  let body: { action?: string; card?: string };
+  let body: { action?: string; card?: string; board?: string; lists?: unknown };
   try { body = await req.json(); } catch { return reply(400, { error: 'Request body must be JSON.' }); }
 
   const login = {
@@ -44,7 +46,8 @@ Deno.serve(async (req) => {
   };
   try {
     if (body.action === 'card') return reply(200, { card: await fetchCard(login, String(body.card || ''), fetch) });
-    return reply(400, { error: 'Unknown action (use "card").' });
+    if (body.action === 'activeCards') return reply(200, await fetchActiveCards(login, String(body.board || ''), body.lists, fetch));
+    return reply(400, { error: 'Unknown action (use "card" or "activeCards").' });
   } catch (err) {
     const status = typeof (err as { status?: number }).status === 'number' ? (err as { status: number }).status : 500;
     return reply(status, { error: (err as Error).message || 'Trello request failed.' });
