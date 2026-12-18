@@ -879,3 +879,40 @@ a.plain { color: inherit; text-decoration: none; display: inline-block; }
   .task .row .title-wrap { min-width: 6em; }      /* the room phones keep for the name goes on the whole piece... */
   .task .row .title-wrap .title-btn { min-width: 0; } /* ...so a short name still has its button right beside it */
 }
+
+/* Picking a list: one button that opens a menu you can type in (Settings > Lists > Picking a list) */
+button.list-pick {
+  display: inline-flex; align-items: center; gap: 7px; max-width: 100%; min-width: 0;
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  border-radius: var(--radius); padding: 5px 10px; font-size: .9rem; text-align: left;
+}
+button.list-pick:hover { border-color: var(--ink); }
+button.list-pick[aria-expanded="true"] { border-color: var(--work-text); }
+.list-pick .lp-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-pick .lp-chev { color: var(--muted); font-size: .8rem; }
+.list-pick .ctx-dot, .list-opt .ctx-dot { width: 10px; height: 10px; }
+.editor label.list-pick-field { align-self: end; }
+.editor .list-pick { padding: 7px 10px; }
+.list-menu {
+  position: fixed; z-index: 60; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 4px;
+  max-height: min(60vh, 380px); padding: 6px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgb(0 0 0 / .18);
+}
+/* 16px text: phones zoom the page into a smaller box when you tap it */
+.list-menu-search {
+  width: 100%; box-sizing: border-box; font-size: 16px; padding: 7px 9px;
+  background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.list-menu-opts { overflow-y: auto; overscroll-behavior: contain; display: grid; align-content: start; }
+.list-opt {
+  display: flex; align-items: center; gap: 8px; text-align: left; background: none; border: 0;
+  border-radius: calc(var(--radius) - 2px); padding: 8px 9px; font-size: .95rem; color: var(--ink);
+}
+.list-opt .lo-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-opt .lo-on { color: var(--muted); }
+.list-opt:hover, .list-opt.active { background: var(--paper); }
+.list-opt.active { outline: 2px solid var(--work-text); outline-offset: -2px; }
+.list-menu-none { padding: 8px 9px; font-size: .85rem; color: var(--muted); }
+.list-pick-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.list-pick-settings select { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 8px; }

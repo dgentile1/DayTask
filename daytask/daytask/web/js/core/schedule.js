@@ -21,6 +21,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   dueBannerStart: 'open',    // due-soon banner when the app opens: 'open' | 'hidden' (until Show)
   addPinned: 'compact',      // Add a task while scrolling: 'compact' (pinned, just the box and Add until you type)
                              // | 'full' (pinned, all of it) | 'off' (scrolls away with the list)
+  listPicker: { add: 'search', classify: 'search', editor: 'search' }, // how a list is picked in each place:
+                             // 'search' (one button that opens a type-to-search menu) | 'buttons' (a button per list)
   statusList: [...COMMON_STATUSES], // the statuses offered first in every Status box; empty = only ones in use
   extendPromptMinutes: 15,   // "Extend day" button appears this long before work ends
   extendAfterMinutes: 0,     // ...and stays up this long after work ends; when it goes, lists switch to Home
@@ -77,6 +79,8 @@ export function normalizeSettings(raw = {}) {
   if (!['auto', 'light', 'dark'].includes(s.theme)) s.theme = DEFAULT_SETTINGS.theme;
   if (!['open', 'hidden'].includes(s.dueBannerStart)) s.dueBannerStart = DEFAULT_SETTINGS.dueBannerStart;
   if (!['compact', 'full', 'off'].includes(s.addPinned)) s.addPinned = DEFAULT_SETTINGS.addPinned;
+  s.listPicker = Object.fromEntries(Object.keys(DEFAULT_SETTINGS.listPicker).map((k) =>
+    [k, ['search', 'buttons'].includes(s.listPicker?.[k]) ? s.listPicker[k] : DEFAULT_SETTINGS.listPicker[k]]));
   if (!['button', 'workEnd'].includes(s.homeOnTopAt)) s.homeOnTopAt = DEFAULT_SETTINGS.homeOnTopAt;
   // An empty list is a choice (offer only the statuses in use), so only a missing one falls back.
   s.statusList = normalizeStatusList(Array.isArray(s.statusList) ? s.statusList : DEFAULT_SETTINGS.statusList);

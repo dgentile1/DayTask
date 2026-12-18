@@ -237,7 +237,8 @@ async function reload() {
 async function applySchedule() {
   const prevMode = state.sched?.mode;
   state.sched = scheduleState(new Date(), state.settings);
-  if (prevMode && prevMode !== state.sched.mode && !state.addCtxTouched) state.addCtx = state.sched.mode;
+  // The list picked in Add a task stays until the app opens again or work hours switch Work/Home.
+  if (prevMode && prevMode !== state.sched.mode) state.addCtx = state.sched.mode;
   syncSectionsToMode();
   maybeSendDailyReminder();
   maybeAutoStopTimer();
@@ -852,6 +853,161 @@ function wireStatusMenu() {
   document.addEventListener('scroll', placeStatusMenu, true);
 }
 
+// ---------------------------------------------------------------- list picker (type to search)
+// With many lists, a row of buttons gets too wide. In each place you pick a list (Add a task,
+// "Which list?" on a task with none, the task editor) Settings > Lists chooses: 'buttons' (one
+// per list) or 'search' (one button showing the list; it opens a menu you can type in to narrow).
+const listPickStyle = (where) => state.settings.listPicker?.[where] || 'search';
+
+/** The button that opens the menu. where: 'add' | 'classify' | 'editor'. */
+function listPickHtml(where, current) {
+  const has = !!current && knownCtx(current);
+  return `<button type="button" class="list-pick" data-list-pick="${where}" data-val="${esc(has ? current : '')}"
+    aria-haspopup="listbox" aria-expanded="false" aria-label="List: ${esc(has ? ctxName(current) : 'none')}. Choose a list">
+    <span class="ctx-dot ctx-${esc(has ? current : 'none')}" aria-hidden="true"></span><span class="lp-name">${esc(has ? ctxName(current) : 'Choose a list')}</span><span class="lp-chev" aria-hidden="true">▾</span></button>`;
+}
+
+const listMenu = { el: null, where: null, taskId: null, current: null, items: [], active: 0 };
+
+function listMenuEl() {
+  if (!listMenu.el) {
+    const el = document.createElement('div');
+    el.id = 'list-menu';
+    el.className = 'list-menu';
+    el.hidden = true;
+    el.innerHTML = `<input type="text" class="list-menu-search" placeholder="Type to find a list" aria-label="Find a list"
+      role="combobox" aria-autocomplete="list" aria-controls="list-menu-opts" aria-expanded="true" autocomplete="off" spellcheck="false">
+      <div class="list-menu-opts" id="list-menu-opts" role="listbox" aria-label="Lists"></div>`;
+    document.body.append(el);
+    listMenu.el = el;
+  }
+  return listMenu.el;
+}
+
+/** The button the open menu belongs to (found again if the page was redrawn while it was open). */
+function listMenuAnchor() {
+  const scope = listMenu.where === 'add' ? $('#add') : document.querySelector(`.task[data-id="${CSS.escape(listMenu.taskId || '')}"]`);
+  return scope?.querySelector(`[data-list-pick="${listMenu.where}"]`) || null;
+}
+
+function openListMenu(btn) {
+  const where = btn.dataset.listPick;
+  const taskId = btn.closest('.task')?.dataset.id || null;
+  if (listMenuOpen() && listMenu.where === where && listMenu.taskId === taskId) { closeListMenu(); return; }
+  closeStatusMenu();
+  Object.assign(listMenu, { where, taskId, current: btn.dataset.val || null });
+  const el = listMenuEl();
+  const input = el.querySelector('.list-menu-search');
+  input.value = '';
+  el.hidden = false;
+  btn.setAttribute('aria-expanded', 'true');
+  drawListMenu();
+  input.focus({ preventScroll: true });
+}
+
+const listMenuOpen = () => !!listMenu.el && !listMenu.el.hidden;
+
+/** Lists in Settings order; what's typed narrows them (names starting with it come first). */
+function drawListMenu() {
+  const el = listMenuEl();
+  const q = el.querySelector('.list-menu-search').value.trim().toLowerCase();
+  const all = allContexts(cats()).map((id) => ({ id, name: ctxName(id) }));
+  const starts = all.filter((x) => x.name.toLowerCase().startsWith(q));
+  const inside = q ? all.filter((x) => !x.name.toLowerCase().startsWith(q) && x.name.toLowerCase().includes(q)) : [];
+  listMenu.items = [...starts, ...inside];
+  if (q) listMenu.active = 0;
+  else listMenu.active = Math.max(0, listMenu.items.findIndex((x) => x.id === listMenu.current));
+  el.querySelector('.list-menu-opts').innerHTML = listMenu.items.length
+    ? listMenu.items.map((x, i) => `<button type="button" class="list-opt" role="option" id="list-opt-${i}" data-i="${i}" tabindex="-1"
+        aria-selected="false"><span class="ctx-dot ctx-${esc(x.id)}" aria-hidden="true"></span><span class="lo-name">${esc(x.name)}</span>${x.id === listMenu.current ? '<span class="lo-on" aria-label="(current)">✓</span>' : ''}</button>`).join('')
+    : '<div class="list-menu-none">No list matches what you typed</div>';
+  placeListMenu();
+  markListActive();
+}
+
+function markListActive() {
+  const input = listMenu.el?.querySelector('.list-menu-search');
+  for (const b of listMenu.el?.querySelectorAll('.list-opt') || []) {
+    const on = Number(b.dataset.i) === listMenu.active;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+    if (on) b.scrollIntoView({ block: 'nearest' });
+  }
+  if (listMenu.items.length) input?.setAttribute('aria-activedescendant', `list-opt-${listMenu.active}`);
+  else input?.removeAttribute('aria-activedescendant');
+}
+
+/** Under its button, or above it when there's more room there. Always inside the window. */
+function placeListMenu() {
+  if (!listMenuOpen()) return;
+  const anchor = listMenuAnchor();
+  if (!anchor) { closeListMenu(); return; }
+  const el = listMenu.el;
+  const r = anchor.getBoundingClientRect();
+  el.style.width = `${Math.round(Math.min(window.innerWidth - 16, Math.max(r.width, 240)))}px`;
+  const below = window.innerHeight - r.bottom;
+  const top = below >= el.offsetHeight + 6 || below >= r.top ? r.bottom + 2 : Math.max(4, r.top - el.offsetHeight - 2);
+  el.style.top = `${Math.round(top)}px`;
+  el.style.left = `${Math.round(Math.max(8, Math.min(r.left, window.innerWidth - el.offsetWidth - 8)))}px`;
+}
+
+function closeListMenu({ refocus = false } = {}) {
+  if (!listMenuOpen()) return;
+  const anchor = listMenuAnchor();
+  listMenu.el.hidden = true;
+  anchor?.setAttribute('aria-expanded', 'false');
+  if (refocus) anchor?.focus();
+  Object.assign(listMenu, { where: null, taskId: null, current: null, items: [], active: 0 });
+}
+
+function pickList(i) {
+  const pick = listMenu.items[i];
+  if (!pick) return;
+  const { where, taskId } = listMenu;
+  closeListMenu({ refocus: true });
+  if (where === 'add') {
+    state.addCtx = pick.id;
+    renderAddForm();
+    $('#add').querySelector('[data-list-pick]')?.focus();
+    return;
+  }
+  if (!taskId || find(taskId)?.trelloCard) return; // Trello tasks stay in Work
+  guarded(() => patchTask(taskId, { context: pick.id }));
+}
+
+function wireListMenu() {
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest?.('[data-list-pick]');
+    if (btn) { e.preventDefault(); openListMenu(btn); }
+  });
+  document.addEventListener('input', (e) => {
+    if (e.target.closest?.('#list-menu') && e.target.matches('.list-menu-search')) drawListMenu();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (!listMenuOpen() || !e.target.closest?.('#list-menu')) return;
+    const n = listMenu.items.length;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (n) { listMenu.active = (listMenu.active + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; markListActive(); }
+    } else if (e.key === 'Enter') {
+      e.preventDefault(); e.stopPropagation(); // never submits Add a task
+      if (n) pickList(listMenu.active);
+    } else if (e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation();
+      closeListMenu({ refocus: true });
+    } else if (e.key === 'Tab') closeListMenu();
+  });
+  // pointerdown, not click: picking has to beat the search box losing focus.
+  document.addEventListener('pointerdown', (e) => {
+    if (!listMenuOpen()) return;
+    const opt = e.target.closest?.('.list-opt');
+    if (opt) { e.preventDefault(); pickList(Number(opt.dataset.i)); return; }
+    if (!e.target.closest?.('#list-menu, [data-list-pick]')) closeListMenu();
+  });
+  window.addEventListener('resize', placeListMenu);
+  document.addEventListener('scroll', (e) => { if (!listMenu.el?.contains(e.target)) placeListMenu(); }, true);
+}
+
 // ---------------------------------------------------------------- band + add form
 const fmtDur = (m) => (m < 60 ? `${m} min` : `${Math.floor(m / 60)} hr${m % 60 ? ` ${m % 60} min` : ''}`);
 const EXTEND_CHOICES = [15, 30, 45, 60, 90, 120];
@@ -928,12 +1084,16 @@ function renderAddForm() {
   const form = $('#add');
   form.hidden = !(state.view === 'today' || state.view === 'calendar');
   if (!state.addCtx || !knownCtx(state.addCtx)) state.addCtx = state.sched.mode;
-  // Work, Home, your own lists, App. Only redrawn when the lists change, so focus isn't lost.
+  // Work, Home, your own lists, App: a button each, or one button that opens the search menu
+  // (Settings > Lists). Only redrawn when something it shows changes, so focus isn't lost.
   const seg = form.querySelector('.add-ctx');
-  const sig = JSON.stringify(cats().map((c) => [c.id, c.name]));
+  const style = listPickStyle('add');
+  const sig = JSON.stringify([style, style === 'search' ? state.addCtx : '', cats().map((c) => [c.id, c.name])]);
   if (seg.dataset.sig !== sig) {
     seg.dataset.sig = sig;
-    seg.innerHTML = allContexts(cats()).map((c) => `<button type="button" data-ctx="${esc(c)}"${c === 'app' ? ' title="Ideas and updates for this app"' : ''}>${esc(ctxName(c))}</button>`).join('');
+    seg.classList.toggle('seg', style === 'buttons');
+    seg.innerHTML = style === 'search' ? listPickHtml('add', state.addCtx)
+      : allContexts(cats()).map((c) => `<button type="button" data-ctx="${esc(c)}"${c === 'app' ? ' title="Ideas and updates for this app"' : ''}>${esc(ctxName(c))}</button>`).join('');
   }
   for (const b of form.querySelectorAll('[data-ctx]')) b.setAttribute('aria-pressed', String(b.dataset.ctx === state.addCtx));
   form.querySelector('[data-prio]').setAttribute('aria-pressed', String(state.addPrio === 'high'));
@@ -999,7 +1159,7 @@ function wireAddForm() {
   const form = $('#add');
   form.addEventListener('click', (e) => {
     const ctx = e.target.closest('[data-ctx]');
-    if (ctx) { state.addCtx = ctx.dataset.ctx; state.addCtxTouched = true; renderAddForm(); }
+    if (ctx) { state.addCtx = ctx.dataset.ctx; renderAddForm(); }
     if (e.target.closest('[data-prio]')) { state.addPrio = state.addPrio === 'high' ? 'normal' : 'high'; renderAddForm(); }
     if (e.target.closest('[data-daily]')) { state.addDaily = !state.addDaily; renderAddForm(); }
     if (e.target.closest('[data-status-toggle]')) {
@@ -1278,7 +1438,8 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
       </li>`).join('')}</ul>` : ''}
     ${(!t.context || !knownCtx(t.context)) && !t.completedAt ? `
       <div class="classify">Which list?
-        ${allContexts(cats()).map((c) => `<button data-act="classify" data-val="${esc(c)}">${esc(ctxName(c))}</button>`).join('')}
+        ${listPickStyle('classify') === 'search' ? listPickHtml('classify', null)
+          : allContexts(cats()).map((c) => `<button data-act="classify" data-val="${esc(c)}">${esc(ctxName(c))}</button>`).join('')}
       </div>` : ''}
     ${open ? editor(t) : ''}
   </li>`;
@@ -1318,7 +1479,8 @@ function editor(t) {
         </select></label>`}
         ${isDaily(t) ? '' : `<label>Starts (optional)${dateField(`<input type="date" data-field="startDate" value="${esc(t.startDate || '')}" title="The day it joins your Tasks list">`, t.startDate)}</label>
         <label>Due (optional)${dateField(`<input type="date" data-field="dueDate" value="${esc(t.dueDate || '')}">`, t.dueDate)}</label>`}
-        ${t.trelloCard ? '' : `<div class="seg" role="group" aria-label="List">
+        ${t.trelloCard ? '' : listPickStyle('editor') === 'search' ? `<label class="list-pick-field">List${listPickHtml('editor', t.context)}</label>`
+          : `<div class="seg" role="group" aria-label="List">
           ${allContexts(cats()).map((c) => `<button data-act="ctx" data-val="${esc(c)}" ${pressed(t.context, c)}>${esc(ctxName(c))}</button>`).join('')}
         </div>`}
         <div class="seg" role="group" aria-label="Priority">
@@ -2046,6 +2208,15 @@ function listsSettingsHtml(s) {
     <div class="cat-add">
       <input type="text" data-cat-new maxlength="${MAX_CATEGORY_NAME}" placeholder="New list, e.g. Side projects" aria-label="New list name">
       <button type="button" class="plain" data-act="cat-add">Add list</button>
+    </div>
+    <h2>Picking a list</h2>
+    <p class="hint" style="margin:0">A search box is one button that opens your lists; type to narrow them. Buttons show every list side by side, which gets wide as you add lists.</p>
+    <div class="list-pick-settings">
+      ${[['add', 'Add a task'], ['classify', 'Tasks with no list ("Which list?")'], ['editor', 'Editing a task']].map(([k, label]) =>
+        `<label>${label}<select name="listPicker-${k}">
+          <option value="search"${s.listPicker[k] === 'search' ? ' selected' : ''}>Search box</option>
+          <option value="buttons"${s.listPicker[k] === 'buttons' ? ' selected' : ''}>Buttons</option>
+        </select></label>`).join('')}
     </div>`;
 }
 
@@ -2962,8 +3133,6 @@ function wireView() {
       settingsDirty = false;
       settingsGroup = null;
       applyTheme(next);
-      state.addCtxTouched = false;
-      state.addCtx = null;
       document.activeElement?.blur();
       await applySchedule();
       render();
@@ -3044,6 +3213,7 @@ function readSettingsForm(form) {
       dueSoonDays: Number(f.dueSoonDays.value),
       dueBannerStart: f.dueBannerStart.value,
       addPinned: f.addPinned.value,
+      listPicker: { add: f['listPicker-add'].value, classify: f['listPicker-classify'].value, editor: f['listPicker-editor'].value },
       homeOnTopAt: f.homeOnTopAt.value,
       statusList: f.statusList.value.split('\n'), // normalizeSettings tidies, de-duplicates and caps it
       theme: f.theme.value,
@@ -4097,6 +4267,7 @@ async function main() {
   wireAddPin();
   wireView();
   wireStatusMenu();
+  wireListMenu();
   applyTabs();
   for (const b of document.querySelectorAll('.tabs button')) {
     b.addEventListener('click', () => {

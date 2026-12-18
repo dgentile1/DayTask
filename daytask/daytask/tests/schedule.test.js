@@ -482,3 +482,10 @@ test('due-soon items split by list, in the same order as the lists on Tasks', as
   // Lists with nothing due are left out.
   assert.deepEqual(shape(dueSoonGroups(dueSoonItems([tasks[0]], '2026-11-04', 3), 'work')), [['home', ['home-a']]]);
 });
+
+test('listPicker: search box everywhere by default; each place keeps its own valid choice', () => {
+  assert.deepEqual(normalizeSettings({}).listPicker, { add: 'search', classify: 'search', editor: 'search' });
+  assert.deepEqual(normalizeSettings({ listPicker: { add: 'buttons', editor: 'nonsense' } }).listPicker,
+    { add: 'buttons', classify: 'search', editor: 'search' });
+  assert.deepEqual(normalizeSettings({ listPicker: 'buttons' }).listPicker, { add: 'search', classify: 'search', editor: 'search' });
+});
