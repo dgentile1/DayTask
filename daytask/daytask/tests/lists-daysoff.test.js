@@ -96,3 +96,17 @@ test('up to 50 of your own lists are kept; more are dropped', () => {
   assert.equal(normalizeSettings({ categories: many(25) }).categories.length, 25);
   assert.equal(normalizeSettings({ categories: many(60) }).categories.length, 50);
 });
+
+test('new lists start with colours that never repeat, also after the first 8', async () => {
+  const { nextCategoryColor } = await import('../web/js/core/schedule.js');
+  const fixed = ['#2C64A8', '#2F7D55', '#A3366F', '#6E4FA0']; // Work, Home, App, Needs sorting
+  const lists = [];
+  for (let i = 0; i < 50; i++) lists.push({ id: `c-${String(i).padStart(4, '0')}`, name: `L${i}`, color: nextCategoryColor(lists, fixed) });
+  const colors = lists.map((c) => c.color);
+  assert.equal(new Set(colors).size, 50);
+  for (const c of colors) assert.match(c, /^#[0-9A-F]{6}$/);
+  assert.ok(!colors.some((c) => fixed.includes(c)));
+  // A list you recoloured by hand frees up its old colour for the next new list.
+  const mixed = [{ id: 'c-aaaa', name: 'A', color: '#123456' }];
+  assert.equal(nextCategoryColor(mixed, fixed), '#B7791F');
+});

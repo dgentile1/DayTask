@@ -163,10 +163,48 @@ function normalizeCategories(list) {
   return out;
 }
 
-/** A colour for the next new list, different from the ones already used where possible. */
-export function nextCategoryColor(categories) {
-  const used = new Set((categories || []).map((c) => c.color));
-  return CATEGORY_PALETTE.find((c) => !used.has(c)) || CATEGORY_PALETTE[(categories || []).length % CATEGORY_PALETTE.length];
+/**
+ * A colour for the next new list. The first 8 lists get the palette's colours in turn; after
+ * that each new list gets the colour that's furthest from every colour already in use (your
+ * lists, plus `avoid`: Work, Home, App and Needs sorting), so no two lists start the same.
+ * The candidates are mid-dark shades all round the colour wheel, so a list's name stays
+ * readable in its colour on both light and dark backgrounds (core/colors.js nudges it if not).
+ */
+export function nextCategoryColor(categories, avoid = []) {
+  const used = new Set((categories || []).map((c) => String(c.color).toUpperCase()));
+  const fromPalette = CATEGORY_PALETTE.find((c) => !used.has(c));
+  if (fromPalette) return fromPalette;
+  const taken = [...used, ...avoid.map((c) => String(c).toUpperCase())].filter(isHex).map(hexRgb);
+  let best = null, bestGap = -1;
+  for (const hex of colorCandidates()) {
+    if (used.has(hex)) continue;
+    const rgb = hexRgb(hex);
+    const gap = Math.min(...taken.map((t) => colorGap(rgb, t)));
+    if (gap > bestGap) { best = hex; bestGap = gap; }
+  }
+  return best;
+}
+
+let candidates = null;
+function colorCandidates() {
+  if (!candidates) {
+    candidates = [];
+    for (const [sat, light] of [[0.6, 0.42], [0.55, 0.32], [0.5, 0.52]]) {
+      for (let h = 0; h < 360; h += 6) candidates.push(hslHex(h, sat, light));
+    }
+  }
+  return candidates;
+}
+const hexRgb = (hex) => { const n = parseInt(hex.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
+/** How different two colours look (a cheap approximation that weights red and blue by how much red there is). */
+function colorGap([r1, g1, b1], [r2, g2, b2]) {
+  const rm = (r1 + r2) / 2, dr = r1 - r2, dg = g1 - g2, db = b1 - b2;
+  return Math.sqrt((2 + rm / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rm) / 256) * db * db);
+}
+function hslHex(h, s, l) {
+  const a = s * Math.min(l, 1 - l);
+  const f = (n) => { const k = (n + h / 30) % 12; return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
+  return `#${[f(0), f(8), f(4)].map((x) => Math.round(x * 255).toString(16).padStart(2, '0')).join('')}`.toUpperCase();
 }
 
 export const findCategory = (ctx, categories) => (Array.isArray(categories) ? categories.find((c) => c.id === ctx) : null) || null;

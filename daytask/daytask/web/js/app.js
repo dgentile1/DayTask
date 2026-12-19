@@ -853,6 +853,9 @@ function wireStatusMenu() {
   document.addEventListener('scroll', placeStatusMenu, true);
 }
 
+/** Work, Home, App and Needs sorting's colours as they show now: new lists start different from them. */
+const fixedListColors = () => ['work', 'home', 'app', 'unsorted'].map((k) => state.settings.colors[k] || DEFAULT_COLORS[activeTheme(state.settings)][k]);
+
 // ---------------------------------------------------------------- list picker (type to search)
 // With many lists, a row of buttons gets too wide. In each place you pick a list (Add a task,
 // "Which list?" on a task with none, the task editor) Settings > Lists chooses: 'buttons' (one
@@ -2668,7 +2671,7 @@ function wireView() {
         if (['work', 'home', 'app', 'needs sorting', 'daily', ...current.map((c) => c.name.toLowerCase())].includes(name.toLowerCase())) {
           toast(`There's already a list called ${name}.`); break;
         }
-        const c = { id: newCategoryId(), name: name.slice(0, MAX_CATEGORY_NAME), color: nextCategoryColor(current), timers: true, daily: true };
+        const c = { id: newCategoryId(), name: name.slice(0, MAX_CATEGORY_NAME), color: nextCategoryColor(current, fixedListColors()), timers: true, daily: true };
         form.querySelector('#cat-list').insertAdjacentHTML('beforeend', catRowHtml(c));
         input.value = '';
         settingsDirty = true;
