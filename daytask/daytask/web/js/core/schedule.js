@@ -129,7 +129,7 @@ function normalizeTimeAssign(raw) {
 // Work and Home follow your work hours and App is for ideas for this app; these are fixed.
 // You can add more lists in Settings. Each gets an id like 'c-k3x9q2' (what's stored on the
 // task as its context), a name, a colour, and whether its tasks get timers and Daily/Repeats.
-export const MAX_CATEGORIES = 12;
+export const MAX_CATEGORIES = 50;
 export const MAX_CATEGORY_NAME = 30;
 export const CATEGORY_ID = /^c-[a-z0-9]{4,16}$/;
 const CATEGORY_PALETTE = ['#B7791F', '#6B46C1', '#C05621', '#2B6CB0', '#9C4221', '#276749', '#97266D', '#4A5568'];

@@ -90,3 +90,9 @@ test('folded subtasks: only High priority and due-soon/overdue open ones show', 
   assert.deepEqual(ids({}), ['2', '3', '4']);
   assert.deepEqual(ids({ expanded: true }), ['1', '2', '3', '4', '5', '6']);
 });
+
+test('up to 50 of your own lists are kept; more are dropped', () => {
+  const many = (n) => Array.from({ length: n }, (_, i) => ({ id: `c-${String(i).padStart(4, '0')}`, name: `List ${i}` }));
+  assert.equal(normalizeSettings({ categories: many(25) }).categories.length, 25);
+  assert.equal(normalizeSettings({ categories: many(60) }).categories.length, 50);
+});
