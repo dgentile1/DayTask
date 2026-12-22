@@ -218,8 +218,12 @@ with sync_playwright() as p:
     # --- a list inside Work: a block there, like Trello, instead of a section of its own
     garage_id = saved['categories'][0]['id']
     pg.click('.tabs [data-view="settings"]'); pg.wait_for_timeout(200)
+    place = pg.locator(f'.cat-row[data-cat-id="{garage_id}"] [data-cat-place]')
+    check(place.is_hidden(), 'above / below is not offered for a list on its own')
     pg.select_option(f'.cat-row[data-cat-id="{garage_id}"] [data-cat-parent]', 'work')
+    check(place.is_visible() and place.input_value() == 'above', 'under Work: above / below offered, above to start with')
     no_overflow(pg, 'Settings lists with where they show')
+    pg.locator('.cat-row').first.scroll_into_view_if_needed(); pg.screenshot(path=os.path.join(HERE, 'settings-place.png'))
     pg.click('#settings-form button[type=submit]'); pg.wait_for_timeout(500)
     check([c['parent'] for c in db['user_settings'][0]['settings']['categories']] == ['work', None], 'Under Work saved for Garage only')
     pg.click('.tabs [data-view="today"]'); pg.wait_for_timeout(200)
@@ -244,6 +248,15 @@ with sync_playwright() as p:
     sweep = pg.locator('li.task', has=pg.locator('.editor, [data-act="collapse"]'))
     check(sweep.count() == 1 and sweep.is_visible() and block.locator('.section-toggle').get_attribute('aria-expanded') == 'true', 'opening a match unfolds its block')
     pg.locator('[data-act="collapse"]').click(); pg.wait_for_timeout(200)
+    # above or below Work's own tasks
+    order = lambda: pg.eval_on_selector_all('#section-work li.task .t', 'e => e.map(x => x.textContent)')
+    check(order() == ['Fix door', 'Sweep floor', 'Plain work task'], f'above the tasks: {order()}')
+    pg.click('.tabs [data-view="settings"]'); pg.wait_for_timeout(200)
+    pg.select_option(f'.cat-row[data-cat-id="{garage_id}"] [data-cat-place]', 'below')
+    pg.click('#settings-form button[type=submit]'); pg.wait_for_timeout(500)
+    pg.click('.tabs [data-view="today"]'); pg.wait_for_timeout(200)
+    check(order() == ['Plain work task', 'Fix door', 'Sweep floor'], f'below the tasks once saved: {order()}')
+    pg.screenshot(path=os.path.join(HERE, 'list-below.png'), full_page=True)
     # a Daily task in it joins Work's Daily section, named
     pg.click(f'#add [data-ctx="{garage_id}"]'); pg.click('#add [data-daily]')
     add('Check heater')
@@ -252,6 +265,8 @@ with sync_playwright() as p:
     pg.click('.tabs [data-view="calendar"]'); pg.wait_for_timeout(200)
     check(pg.locator('#view .own-block li.task').count() == 2 and pg.locator('#view .daily-block li.task', has_text='Check heater').count() == 1, 'the Calendar shows the block and the Daily task too')
     no_overflow(pg, 'Calendar with a list under Work')
+    cal = pg.eval_on_selector_all('#view li.task .t', 'e => e.map(x => x.textContent)')
+    check(cal.index('Fix door') > cal.index('Plain work task'), f'below on the Calendar too: {cal}')
     pg.click('.tabs [data-view="today"]'); pg.wait_for_timeout(200)
     # --- day off: Wed Nov 4
     pg.close()

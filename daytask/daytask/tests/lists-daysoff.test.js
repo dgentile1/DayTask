@@ -58,7 +58,7 @@ test('your own lists: tidied, own section below Work and Home, per-list options'
     { id: 'c-work99', name: 'Work' },                   // reserved name: dropped
     { id: 'c-side01', name: 'Again' },                  // repeat id: dropped
   ] });
-  assert.deepEqual(s.categories, [{ id: 'c-side01', name: 'Side projects', color: '#123456', timers: false, daily: true, parent: null }]);
+  assert.deepEqual(s.categories, [{ id: 'c-side01', name: 'Side projects', color: '#123456', timers: false, daily: true, parent: null, place: 'above' }]);
   const cats = s.categories;
   assert.equal(contextLabel('c-side01', cats), 'Side projects');
   assert.equal(contextLabel('c-gone01', cats), 'Needs sorting');
@@ -80,11 +80,12 @@ test('your own lists: tidied, own section below Work and Home, per-list options'
 test('your own lists inside Work or Home: a block there, not a section of their own', () => {
   const settings = normalizeSettings({ ...S, categories: [
     { id: 'c-proj01', name: 'Projects', parent: 'work' },
-    { id: 'c-yard01', name: 'Yard', parent: 'home' },
+    { id: 'c-yard01', name: 'Yard', parent: 'home', place: 'below' },
     { id: 'c-book01', name: 'Books', parent: 'app' },   // only Work and Home can hold a list: on its own
   ] });
   const cats = settings.categories;
   assert.deepEqual(cats.map((c) => c.parent), ['work', 'home', null]);
+  assert.deepEqual(cats.map((c) => c.place), ['above', 'below', 'above']); // above unless you say below
   assert.deepEqual(topLists(cats), ['work', 'home', 'c-book01', 'app']);
   assert.equal(rootList('c-proj01', cats), 'work');
   assert.equal(rootList('c-book01', cats), 'c-book01');

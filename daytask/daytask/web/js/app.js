@@ -1571,6 +1571,9 @@ function taskBlock(name, cls, label, key, tasks, list = null) {
 function section(key, title, tasks, { secondary = false, emptyText = null, sortable = true, daily = [], dailyDone = 0, dailyDay = null, collapsible = false, skylight = [], trello = [], lists = [] } = {}) {
   const inLists = lists.reduce((n, l) => n + l.tasks.length, 0); // tasks in your own lists inside this one
   if (!tasks.length && !daily.length && !skylight.length && !trello.length && !inLists && !emptyText) return '';
+  // Your own lists inside this one: each above or below its tasks (Settings > Lists).
+  const ownBlocks = (place) => lists.filter((l) => findCategory(l.id, cats())?.place === place)
+    .map((l) => taskBlock(`sub-${l.id}`, 'own', ctxName(l.id), key, l.tasks, l.id)).join('');
   // Daily tasks: their own block at the top of the list, only once there's at least one.
   const dailyBlock = daily.length ? `
     <div class="daily-block">
@@ -1579,7 +1582,8 @@ function section(key, title, tasks, { secondary = false, emptyText = null, sorta
       <ul class="tasks sortable daily-list" data-list="daily-${key}">${daily.map((t) => taskRow(t, { drag: true, dailyDay, showContext: rootCtx(t.context) !== t.context })).join('')}</ul>
     </div>` : '';
   const blocks = dailyBlock + taskBlock('skylight', 'sky', 'Skylight', key, skylight) + taskBlock('trello', 'trello', 'Trello', key, trello)
-    + lists.map((l) => taskBlock(`sub-${l.id}`, 'own', ctxName(l.id), key, l.tasks, l.id)).join('');
+    + ownBlocks('above');
+  const blocksBelow = ownBlocks('below');
   const hasBlocks = daily.length || skylight.length || trello.length || inLists;
   // Today's Work, Home and App lists fold up under their heading; the count stays visible.
   if (collapsible) {
@@ -1596,6 +1600,7 @@ function section(key, title, tasks, { secondary = false, emptyText = null, sorta
     ${tasks.length
       ? `<ul class="tasks${sortable ? ' sortable' : ''}" data-list="${key}">${tasks.map((t) => taskRow(t, { drag: sortable })).join('')}</ul>`
       : hasBlocks ? '' : `<p class="empty">${esc(emptyText)}</p>`}
+    ${blocksBelow}
     </div>
   </section>`;
   }
@@ -1606,6 +1611,7 @@ function section(key, title, tasks, { secondary = false, emptyText = null, sorta
     ${tasks.length
       ? `<ul class="tasks${sortable ? ' sortable' : ''}" data-list="${key}">${tasks.map((t) => taskRow(t, { drag: sortable })).join('')}</ul>`
       : hasBlocks ? '' : `<p class="empty">${esc(emptyText)}</p>`}
+    ${blocksBelow}
   </section>`;
 }
 
@@ -2154,6 +2160,8 @@ function catRowHtml(c) {
     <label class="chk" title="Its tasks can repeat every day (Daily)"><input type="checkbox" data-cat-daily ${c.daily ? 'checked' : ''}>Daily / Repeats</label>
     <label class="where" title="On its own below Work and Home, or as a block inside one of them">Show <select data-cat-parent aria-label="Where ${esc(c.name)} shows">
       ${[['', 'On its own'], ['work', 'Under Work'], ['home', 'Under Home']].map(([v, l]) => `<option value="${v}"${(c.parent || '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="where" data-cat-place-wrap title="Above or below the other tasks in Work or Home"${c.parent ? '' : ' hidden'}><select data-cat-place aria-label="${esc(c.name)}: above or below the other tasks">
+      ${[['above', 'Above its tasks'], ['below', 'Below its tasks']].map(([v, l]) => `<option value="${v}"${(c.place || 'above') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
     <span class="cat-tools">
       <button type="button" class="plain" data-act="cat-up" aria-label="Move ${esc(c.name)} up" title="Move up">↑</button>
       <button type="button" class="plain" data-act="cat-down" aria-label="Move ${esc(c.name)} down" title="Move down">↓</button>
@@ -2171,6 +2179,7 @@ function formCategories(form) {
     timers: li.querySelector('[data-cat-timers]').checked,
     daily: li.querySelector('[data-cat-daily]').checked,
     parent: li.querySelector('[data-cat-parent]').value || null,
+    place: li.querySelector('[data-cat-place]').value,
   }));
 }
 
@@ -2218,7 +2227,7 @@ function redrawOffLists(form, { daysOff = formDaysOff(form), holidays = formHoli
 function listsSettingsHtml(s) {
   return `
     <h2>Lists</h2>
-    <p class="hint" style="margin:0">Work and Home swap places with your work hours, and App holds ideas for this app. Lists you add here show below Work and Home, or as a block inside one of them (like Trello and Skylight) if you pick Under Work or Under Home. They keep this order (use the arrows to change it). Choose for each list whether its tasks get timers and can repeat.</p>
+    <p class="hint" style="margin:0">Work and Home swap places with your work hours, and App holds ideas for this app. Lists you add here show below Work and Home, or as a block inside one of them (like Trello and Skylight) if you pick Under Work or Under Home; then also pick whether it goes above or below that list's own tasks. They keep this order (use the arrows to change it). Choose for each list whether its tasks get timers and can repeat.</p>
     <ul class="cat-list" id="cat-list">${s.categories.map(catRowHtml).join('')}</ul>
     <div class="cat-add">
       <input type="text" data-cat-new maxlength="${MAX_CATEGORY_NAME}" placeholder="New list, e.g. Side projects" aria-label="New list name">
@@ -2683,7 +2692,7 @@ function wireView() {
         if (['work', 'home', 'app', 'needs sorting', 'daily', ...current.map((c) => c.name.toLowerCase())].includes(name.toLowerCase())) {
           toast(`There's already a list called ${name}.`); break;
         }
-        const c = { id: newCategoryId(), name: name.slice(0, MAX_CATEGORY_NAME), color: nextCategoryColor(current, fixedListColors()), timers: true, daily: true, parent: null };
+        const c = { id: newCategoryId(), name: name.slice(0, MAX_CATEGORY_NAME), color: nextCategoryColor(current, fixedListColors()), timers: true, daily: true, parent: null, place: 'above' };
         form.querySelector('#cat-list').insertAdjacentHTML('beforeend', catRowHtml(c));
         input.value = '';
         settingsDirty = true;
@@ -3084,6 +3093,9 @@ function wireView() {
   // Remember whether "By task" is open, so refreshes don't fold it away.
   view.addEventListener('toggle', (e) => { if (e.target.matches?.('.time-by-task')) state.timeByTaskOpen = e.target.open; }, true);
 
+  view.addEventListener('change', (e) => { // above / below only means something inside Work or Home
+    if (e.target.matches('#settings-form [data-cat-parent]')) e.target.closest('.cat-row').querySelector('[data-cat-place-wrap]').hidden = !e.target.value;
+  });
   view.addEventListener('change', (e) => {
     if (!e.target.matches('#settings-form [data-hol-kind]')) return;
     const form = e.target.closest('#settings-form');

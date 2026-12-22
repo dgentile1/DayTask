@@ -32,7 +32,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
                              //            its usual time and pressing it puts Work back on top
   workExtension: null,       // today's extension: { date, endTime: 'HH:MM', ended: bool }
   colors: {},                // custom colours by key (see core/colors.js); missing = default
-  categories: [],            // your own lists besides Work, Home and App: [{ id, name, color, timers, daily, parent }]
+  categories: [],            // your own lists besides Work, Home and App: [{ id, name, color, timers, daily, parent, place }]
   daysOff: [],               // days you're not working: [{ start, end, name }] (one day: start = end)
   holidays: [],              // yearly days off: [{ name, month, kind: 'date', day }] or
                              //                  [{ name, month, kind: 'weekday', nth: 1-4 | -1 (last), weekday: 0-6 }]
@@ -129,7 +129,8 @@ function normalizeTimeAssign(raw) {
 // Work and Home follow your work hours and App is for ideas for this app; these are fixed.
 // You can add more lists in Settings. Each gets an id like 'c-k3x9q2' (what's stored on the
 // task as its context), a name, a colour, whether its tasks get timers and Daily/Repeats, and
-// where it shows: on its own below Work and Home (parent null), or as a block inside one of them.
+// where it shows: on its own below Work and Home (parent null), or as a block inside one of them,
+// above or below that list's own tasks (place).
 export const MAX_CATEGORIES = 50;
 export const MAX_CATEGORY_NAME = 30;
 export const CATEGORY_ID = /^c-[a-z0-9]{4,16}$/;
@@ -160,6 +161,7 @@ function normalizeCategories(list) {
       timers: raw.timers !== false,  // default on, like Work and Home
       daily: raw.daily !== false,
       parent: LIST_PARENTS.includes(raw.parent) ? raw.parent : null,
+      place: raw.place === 'below' ? 'below' : 'above', // only used inside Work or Home
     });
     if (out.length === MAX_CATEGORIES) break;
   }
