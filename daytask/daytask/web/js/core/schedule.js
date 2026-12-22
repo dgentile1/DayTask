@@ -32,7 +32,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
                              //            its usual time and pressing it puts Work back on top
   workExtension: null,       // today's extension: { date, endTime: 'HH:MM', ended: bool }
   colors: {},                // custom colours by key (see core/colors.js); missing = default
-  categories: [],            // your own lists besides Work, Home and App: [{ id, name, color, timers, daily }]
+  categories: [],            // your own lists besides Work, Home and App: [{ id, name, color, timers, daily, parent }]
   daysOff: [],               // days you're not working: [{ start, end, name }] (one day: start = end)
   holidays: [],              // yearly days off: [{ name, month, kind: 'date', day }] or
                              //                  [{ name, month, kind: 'weekday', nth: 1-4 | -1 (last), weekday: 0-6 }]
@@ -128,11 +128,13 @@ function normalizeTimeAssign(raw) {
 // ---------------------------------------------------------------- your own lists (categories)
 // Work and Home follow your work hours and App is for ideas for this app; these are fixed.
 // You can add more lists in Settings. Each gets an id like 'c-k3x9q2' (what's stored on the
-// task as its context), a name, a colour, and whether its tasks get timers and Daily/Repeats.
+// task as its context), a name, a colour, whether its tasks get timers and Daily/Repeats, and
+// where it shows: on its own below Work and Home (parent null), or as a block inside one of them.
 export const MAX_CATEGORIES = 50;
 export const MAX_CATEGORY_NAME = 30;
 export const CATEGORY_ID = /^c-[a-z0-9]{4,16}$/;
 const CATEGORY_PALETTE = ['#B7791F', '#6B46C1', '#C05621', '#2B6CB0', '#9C4221', '#276749', '#97266D', '#4A5568'];
+export const LIST_PARENTS = ['work', 'home']; // the lists yours can sit inside
 const RESERVED_NAMES = ['work', 'home', 'app', 'needs sorting', 'daily'];
 
 export function newCategoryId() {
@@ -157,6 +159,7 @@ function normalizeCategories(list) {
       color: isHex(raw.color) ? raw.color.toUpperCase() : CATEGORY_PALETTE[out.length % CATEGORY_PALETTE.length],
       timers: raw.timers !== false,  // default on, like Work and Home
       daily: raw.daily !== false,
+      parent: LIST_PARENTS.includes(raw.parent) ? raw.parent : null,
     });
     if (out.length === MAX_CATEGORIES) break;
   }
@@ -213,6 +216,18 @@ export const findCategory = (ctx, categories) => (Array.isArray(categories) ? ca
 export function allContexts(categories) {
   return ['work', 'home', ...(categories || []).map((c) => c.id), 'app'];
 }
+
+/** The list this one shows inside ('work' or 'home'), or null when it stands on its own. */
+export const parentList = (ctx, categories) => findCategory(ctx, categories)?.parent || null;
+
+/** The list a task shows under: Work or Home for a list inside one of them, otherwise the list itself. */
+export const rootList = (ctx, categories) => parentList(ctx, categories) || ctx;
+
+/** The lists with a heading of their own (every list except the ones inside Work or Home). */
+export const topLists = (categories) => allContexts(categories).filter((c) => !parentList(c, categories));
+
+/** Your lists that show inside `parent`, in the order set in Settings. */
+export const listsUnder = (parent, categories) => (categories || []).filter((c) => c.parent === parent).map((c) => c.id);
 
 /** Whether tasks in this list can have timers. App never does; your lists do if you ticked Timers. */
 export function listHasTimers(ctx, categories) {
@@ -367,6 +382,7 @@ const toHHMM = (min) => { const m = Math.max(0, Math.min(23 * 60 + 59, Math.roun
  *  showEndDay whether "Done for today" is up: from your usual end time (the setting, not an
  *             extension) until the work day ends, whether by pressing it or by the Extend day button
  *             going away unpressed. Extending doesn't hide it.
+ *  workLists  Work and your own lists inside it: their tasks carry over when the work day ends
  */
 export function scheduleState(instant, settings) {
   const s = normalizeSettings(settings);
@@ -392,6 +408,7 @@ export function scheduleState(instant, settings) {
     mode: isWorkTime && !homeEarly ? 'work' : 'home',
     workDate: workDayStillOpen ? now.date : nextWorkday(now.date, s),
     dayOff,      // { name } when today is one of your days off or holidays, else null
+    workLists: ['work', ...listsUnder('work', s.categories)],
     workEnd,
     switchAt,
     extended: !!ext && !ext.ended,
@@ -469,13 +486,15 @@ export function dueSoonItems(tasks, today, dueSoonDays) {
 /**
  * Due-soon items split by list, in the same order as the lists on Tasks: Needs sorting, then
  * Work and Home (Work first during work hours, Home first otherwise), your own lists, then App.
+ * A list inside Work or Home comes right after it.
  * Each group keeps dueSoonItems' order. Returns [{ key, items }] for lists that have items;
  * key is the context ('work', 'home', 'app', 'c-...') or null for Needs sorting.
  */
 export function dueSoonGroups(items, mode, categories = []) {
   const customIds = categories.map((c) => c.id);
   const known = new Set(['work', 'home', 'app', ...customIds]);
-  const order = [null, ...(mode === 'work' ? ['work', 'home'] : ['home', 'work']), ...customIds, 'app'];
+  const order = [null, ...(mode === 'work' ? ['work', 'home'] : ['home', 'work']).flatMap((k) => [k, ...listsUnder(k, categories)]),
+    ...customIds.filter((id) => !parentList(id, categories)), 'app'];
   const keyOf = (i) => (known.has(i.task.context) ? i.task.context : null);
   return order
     .map((key) => ({ key, items: items.filter((i) => keyOf(i) === key) }))
@@ -484,8 +503,8 @@ export function dueSoonGroups(items, mode, categories = []) {
 
 /**
  * Carried over: an open task (or an open subtask of it) that wasn't finished in time.
- * Work tasks carry over once work hours end on the due date; home tasks once the date
- * has passed. Nothing is rewritten: it stops as soon as the item is checked off or its
+ * Work tasks (and tasks in your lists inside Work) carry over once work hours end on the due
+ * date; all others once the date has passed. Nothing is rewritten: it stops as soon as the item is checked off or its
  * due date is moved later.
  * Returns { carried: boolean, since: 'YYYY-MM-DD' | null } (since = the earliest late date).
  */
@@ -494,7 +513,7 @@ export function carryInfo(task, state) {
   const dates = [task.dueDate, ...(task.subtasks || []).filter(isOpenSubtask).map((s) => s.dueDate)].filter(Boolean);
   if (!dates.length) return { carried: false, since: null };
   const earliest = dates.sort()[0];
-  const late = earliest < state.today || (task.context === 'work' && earliest === state.today && state.workDayOver);
+  const late = earliest < state.today || ((state.workLists || ['work']).includes(task.context) && earliest === state.today && state.workDayOver);
   return late ? { carried: true, since: earliest } : { carried: false, since: null };
 }
 
@@ -575,6 +594,8 @@ export function buildTodayView(tasks, state, { includeNotStarted = false, catego
   // A task in a list that no longer exists (deleted on another device) waits in Needs sorting.
   const known = new Set(['work', 'home', 'app', ...customIds]);
   const ctxOf = (t) => (known.has(t.context) ? t.context : null);
+  // The list it shows under: a list inside Work or Home shares that list's Daily section.
+  const rootOf = (t) => rootList(ctxOf(t), categories);
   const open = tasks.filter((t) => !t.completedAt && !isDaily(t) && started(t));
   const later = tasks.filter((t) => !t.completedAt && !isDaily(t) && !started(t));
   // Daily tasks: their own section at the top of Work / Home, checked ones stay (crossed off) for the day.
@@ -588,12 +609,12 @@ export function buildTodayView(tasks, state, { includeNotStarted = false, catego
   return {
     startsLater: later.sort((a, b) => a.startDate.localeCompare(b.startDate) || bySortKey(a, b)),
     // Your own lists come after Work and Home (in the order set in Settings); App always comes last.
-    order: [...(state.mode === 'work' ? ['work', 'home'] : ['home', 'work']), ...customIds, 'app'],
-    dailyWork: daily.filter((t) => ctxOf(t) === 'work'),
-    dailyHome: daily.filter((t) => ctxOf(t) === 'home' || !ctxOf(t)),
-    dailyFor: (key) => (key === 'work' ? daily.filter((t) => ctxOf(t) === 'work')
-      : key === 'home' ? daily.filter((t) => ctxOf(t) === 'home' || !ctxOf(t))
-        : daily.filter((t) => ctxOf(t) === key)),
+    order: [...(state.mode === 'work' ? ['work', 'home'] : ['home', 'work']), ...customIds.filter((id) => !parentList(id, categories)), 'app'],
+    // Your lists inside Work or Home: blocks after Daily and Trello / Skylight. Their tasks are under their own id.
+    under: { work: listsUnder('work', categories), home: listsUnder('home', categories) },
+    dailyWork: daily.filter((t) => rootOf(t) === 'work'),
+    dailyHome: daily.filter((t) => (rootOf(t) || 'home') === 'home'),
+    dailyFor: (key) => daily.filter((t) => (rootOf(t) || 'home') === key),
     dailyDone: (list) => list.filter((t) => dailyDoneToday(t, state.today)).length,
     work: listOrder(open.filter((t) => t.context === 'work' && !isTrello(t)), state),
     trelloWork: open.filter(isTrello).sort(bySortKey),
@@ -619,7 +640,7 @@ export function buildTodayView(tasks, state, { includeNotStarted = false, catego
  * After work hours (or on a day off) the next work day also shows every unfinished task
  * without a due date and every carried-over task, since that's tomorrow's list.
  */
-export function tasksForDay(tasks, day, { mode, today, timeZone, workDate = today, workDayOver = false }) {
+export function tasksForDay(tasks, day, { mode, today, timeZone, workDate = today, workDayOver = false, workLists = ['work'] }) {
   // Once today's work hours are over (or on a day off), the next work day previews
   // what will be on the list then: everything without a due date, plus anything carried over.
   const nextWorkDay = workDate > today ? workDate : null;
@@ -628,7 +649,7 @@ export function tasksForDay(tasks, day, { mode, today, timeZone, workDate = toda
     // A start date puts the task on that day, and nowhere earlier.
     if (t.startDate && day === t.startDate) return true;
     if (t.startDate && day < t.startDate) return false;
-    if (day === nextWorkDay && (!t.dueDate || carryInfo(t, { today, workDayOver }).carried)) return true;
+    if (day === nextWorkDay && (!t.dueDate || carryInfo(t, { today, workDayOver, workLists }).carried)) return true;
     // No due date of its own: it comes along to every new day until it's checked off,
     // so it's always on today (and, in "every day" mode, on each day since it was added).
     if (!t.dueDate && day === today) return true;

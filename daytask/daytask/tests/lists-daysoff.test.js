@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   normalizeSettings, scheduleState, nextWorkday, isWorkDate, dayOffInfo, holidayDate, US_HOLIDAYS,
+  topLists, rootList, carryInfo, dueSoonItems, dueSoonGroups,
   buildTodayView, listHasTimers, listHasDaily, contextLabel, subtasksToShow, dailyForDay,
 } from '../web/js/core/schedule.js';
 import { autoStopAt } from '../web/js/core/timer.js';
@@ -57,7 +58,7 @@ test('your own lists: tidied, own section below Work and Home, per-list options'
     { id: 'c-work99', name: 'Work' },                   // reserved name: dropped
     { id: 'c-side01', name: 'Again' },                  // repeat id: dropped
   ] });
-  assert.deepEqual(s.categories, [{ id: 'c-side01', name: 'Side projects', color: '#123456', timers: false, daily: true }]);
+  assert.deepEqual(s.categories, [{ id: 'c-side01', name: 'Side projects', color: '#123456', timers: false, daily: true, parent: null }]);
   const cats = s.categories;
   assert.equal(contextLabel('c-side01', cats), 'Side projects');
   assert.equal(contextLabel('c-gone01', cats), 'Needs sorting');
@@ -74,6 +75,44 @@ test('your own lists: tidied, own section below Work and Home, per-list options'
   assert.deepEqual(v.order, ['work', 'home', 'c-side01', 'app']);
   assert.deepEqual(v['c-side01'].map((t) => t.id), ['a']);
   assert.deepEqual(v.unsorted.map((t) => t.id), ['c']);
+});
+
+test('your own lists inside Work or Home: a block there, not a section of their own', () => {
+  const settings = normalizeSettings({ ...S, categories: [
+    { id: 'c-proj01', name: 'Projects', parent: 'work' },
+    { id: 'c-yard01', name: 'Yard', parent: 'home' },
+    { id: 'c-book01', name: 'Books', parent: 'app' },   // only Work and Home can hold a list: on its own
+  ] });
+  const cats = settings.categories;
+  assert.deepEqual(cats.map((c) => c.parent), ['work', 'home', null]);
+  assert.deepEqual(topLists(cats), ['work', 'home', 'c-book01', 'app']);
+  assert.equal(rootList('c-proj01', cats), 'work');
+  assert.equal(rootList('c-book01', cats), 'c-book01');
+  assert.equal(rootList(null, cats), null);
+
+  const t = (id, context, extra) => ({ id, title: id, context, sortKey: 1, subtasks: [], ...extra });
+  const tasks = [
+    t('w', 'work'), t('p', 'c-proj01', { sortKey: 2 }), t('p-due', 'c-proj01', { dueDate: '2026-11-02' }),
+    t('y', 'c-yard01'), t('b', 'c-book01'),
+    t('p-daily', 'c-proj01', { repeat: { days: 'all' } }), t('lost-daily', 'c-gone01', { repeat: { days: 'all' } }),
+  ];
+  const v = buildTodayView(tasks, scheduleState(cst('2026-11-02', '10:00'), settings), { categories: cats });
+  assert.deepEqual(v.order, ['work', 'home', 'c-book01', 'app']);
+  assert.deepEqual(v.under, { work: ['c-proj01'], home: ['c-yard01'] });
+  assert.deepEqual(v.work.map((x) => x.id), ['w']);
+  assert.deepEqual(v['c-proj01'].map((x) => x.id), ['p-due', 'p']);
+  assert.deepEqual(v.dailyWork.map((x) => x.id), ['p-daily']); // shares Work's Daily section
+  assert.deepEqual(v.dailyHome.map((x) => x.id), ['lost-daily']);
+
+  // Under Work it carries over when the work day ends, like Work; anywhere else, the day after.
+  const evening = scheduleState(cst('2026-11-02', '17:30'), settings);
+  assert.equal(carryInfo(tasks[2], evening).carried, true);
+  assert.equal(carryInfo(t('y-due', 'c-yard01', { dueDate: '2026-11-02' }), evening).carried, false);
+
+  // Reminders: right after the list it's in.
+  const due = ['c-book01', 'c-yard01', 'home', 'c-proj01', 'work'].map((c) => t(c, c, { dueDate: '2026-11-02' }));
+  const groups = dueSoonGroups(dueSoonItems(due, '2026-11-02', 3), 'home', cats).map((g) => g.key);
+  assert.deepEqual(groups, ['home', 'c-yard01', 'work', 'c-proj01', 'c-book01']);
 });
 
 test('folded subtasks: only High priority and due-soon/overdue open ones show', () => {

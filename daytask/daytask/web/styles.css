@@ -495,12 +495,12 @@ ul.subtasks { list-style: none; margin: -4px 0 0; padding: 0 12px 8px 66px; disp
 .daily-head .count { color: var(--muted); font-weight: 400; font-size: .82rem; }
 .task.is-daily { border-left-color: var(--daily); }
 
-/* Task blocks between Daily and the rest: Skylight in Home, Trello in Work */
-.sky-block, .trello-block { margin-bottom: 8px; }
-.sky-head, .trello-head { margin: 0 14px 4px; font-size: .9rem; display: flex; align-items: baseline; gap: 8px; }
+/* Task blocks between Daily and the rest: Skylight in Home, Trello in Work, your own lists in either */
+.sky-block, .trello-block, .own-block { margin-bottom: 8px; }
+.sky-head, .trello-head, .own-head { margin: 0 14px 4px; font-size: .9rem; display: flex; align-items: baseline; gap: 8px; }
 .sky-head { color: var(--home-text); }
 .trello-head { color: var(--work-text); }
-.sky-head .count, .trello-head .count { color: var(--muted); font-weight: 400; font-size: .82rem; }
+.sky-head .count, .trello-head .count, .own-head .count { color: var(--muted); font-weight: 400; font-size: .82rem; }
 .task.daily-done .title-btn .t { text-decoration: line-through; color: var(--muted); }
 .meta .daily-days { color: var(--daily-text); }
 .toggle.daily-toggle[aria-pressed="true"] { background: var(--daily); border-color: var(--daily); color: var(--on-daily); }
@@ -693,7 +693,7 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
 }
 .cat-row input[type=text] { flex: 1 1 140px; min-width: 0; }
 .cat-row input[type=color] { width: 40px; height: 30px; padding: 2px; flex: none; background: var(--surface); }
-.cat-row label.chk, .tab-row label.chk { display: inline-flex; align-items: center; gap: 4px; font-size: .9rem; white-space: nowrap; }
+.cat-row label.chk, .cat-row label.where, .tab-row label.chk { display: inline-flex; align-items: center; gap: 4px; font-size: .9rem; white-space: nowrap; }
 .cat-row .cat-tools, .tab-row .cat-tools { display: inline-flex; gap: 4px; margin-left: auto; }
 .cat-row .cat-tools button, .tab-row .cat-tools button { min-width: 32px; }
 .cat-add { display: flex; gap: 8px; }

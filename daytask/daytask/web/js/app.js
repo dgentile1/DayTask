@@ -3,7 +3,7 @@ import * as sync from './data/sync.js';   // all task/settings reads and writes 
 import {
   normalizeSettings, scheduleState, buildTodayView, listSiblings, dueStatus, dueSoonItems, dueSoonGroups, tasksForDay, dailyForDay, carryInfo, dragGroup, isAppTask, contextLabel, extendWorkDay, endWorkDayNow, extensionKeepsWorkOnTop, applyWorkHoursChange, workComesBack, collapsedAfterFlip,
   initialSortKey, sortKeyBetween, renormalizeKeys, bySortKey, resolveTimeZone, MAX_STATUS_LIST,
-  subtasksToShow, allContexts, listHasTimers, listHasDaily, findCategory, newCategoryId, nextCategoryColor, MAX_CATEGORIES, MAX_CATEGORY_NAME,
+  subtasksToShow, allContexts, topLists, rootList, listHasTimers, listHasDaily, findCategory, newCategoryId, nextCategoryColor, MAX_CATEGORIES, MAX_CATEGORY_NAME,
   dayOffInfo, isWorkDate, holidayRule, holidayDate, US_HOLIDAYS,
 } from './core/schedule.js';
 import { addDays, monthGrid, formatDay, formatClock } from './core/dates.js';
@@ -129,7 +129,7 @@ function applyTabs() {
 }
 const SECTIONS_KEY = 'daytask.collapsedSections';
 const COLLAPSIBLE = ['work', 'home', 'app', 'skylight', 'trello']; // 'skylight' / 'trello': the blocks inside Home / Work
-const isCollapsibleKey = (k) => COLLAPSIBLE.includes(k) || /^c-[a-z0-9]{4,16}$/.test(k); // plus your own lists
+const isCollapsibleKey = (k) => COLLAPSIBLE.includes(k) || /^(sub-)?c-[a-z0-9]{4,16}$/.test(k); // plus your own lists ('sub-c-...': as a block inside Work or Home)
 const sectionState = (() => {
   try {
     const raw = JSON.parse(localStorage.getItem(SECTIONS_KEY) || '{}');
@@ -147,7 +147,7 @@ function setSectionCollapsed(key, isCollapsed) {
 function foldListsOnOpen() {
   const mode = state.sched?.mode;
   if (!mode) return;
-  sectionState.collapsed = collapsedAfterFlip(sectionState.collapsed, null, mode, allContexts(cats()));
+  sectionState.collapsed = collapsedAfterFlip(sectionState.collapsed, null, mode, topLists(cats()));
   sectionState.mode = mode;
   saveSections();
 }
@@ -156,7 +156,7 @@ function foldListsOnOpen() {
 function syncSectionsToMode() {
   const mode = state.sched?.mode;
   if (!mode || mode === sectionState.mode) return;
-  sectionState.collapsed = collapsedAfterFlip(sectionState.collapsed, sectionState.mode, mode, allContexts(cats()));
+  sectionState.collapsed = collapsedAfterFlip(sectionState.collapsed, sectionState.mode, mode, topLists(cats()));
   sectionState.mode = mode;
   saveSections();
 }
@@ -166,6 +166,7 @@ let unsubscribe = null;
 const $ = (sel, root = document) => root.querySelector(sel);
 const cats = () => state.settings.categories;                       // your own lists (Settings > Lists)
 const ctxName = (c) => contextLabel(c, cats());                    // a list's name (user-typed for your own lists: escape it)
+const rootCtx = (c) => rootList(c, cats());                        // Work or Home for a list inside it, else the list itself
 const knownCtx = (c) => allContexts(cats()).includes(c);           // false for a list deleted on another device
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const find = (id) => state.tasks.find((t) => t.id === id);
@@ -331,7 +332,7 @@ function scheduleReload() {
 // ---------------------------------------------------------------- mutations
 async function addTask(fields) {
   const context = fields.context ?? null;
-  const dailySibs = state.tasks.filter((x) => isDaily(x) && !x.completedAt && x.context === context).sort(bySortKey);
+  const dailySibs = state.tasks.filter((x) => isDaily(x) && !x.completedAt && rootCtx(x.context) === rootCtx(context)).sort(bySortKey);
   const sortKey = fields.repeat
     ? (dailySibs.length ? dailySibs[dailySibs.length - 1].sortKey + 1000 : 1000) // new daily tasks go last in Daily
     : initialSortKey(fields, listSiblings(state.tasks, context));
@@ -403,7 +404,7 @@ async function moveTask(id, aboveId, belowId) {
   let updates = [{ id, sortKey: key }];
   if (renormalize) {
     const sibs = isDaily(t)
-      ? state.tasks.filter((x) => isDaily(x) && x.context === t.context).sort(bySortKey)
+      ? state.tasks.filter((x) => isDaily(x) && rootCtx(x.context) === rootCtx(t.context)).sort(bySortKey)
       : listSiblings(state.tasks, t.context);
     updates = renormalizeKeys(sibs);
     for (const u of updates) find(u.id).sortKey = u.sortKey;
@@ -1091,12 +1092,12 @@ function renderAddForm() {
   // (Settings > Lists). Only redrawn when something it shows changes, so focus isn't lost.
   const seg = form.querySelector('.add-ctx');
   const style = listPickStyle('add');
-  const sig = JSON.stringify([style, style === 'search' ? state.addCtx : '', cats().map((c) => [c.id, c.name])]);
+  const sig = JSON.stringify([style, style === 'search' ? state.addCtx : '', cats().map((c) => [c.id, c.name, c.parent])]);
   if (seg.dataset.sig !== sig) {
     seg.dataset.sig = sig;
     seg.classList.toggle('seg', style === 'buttons');
     seg.innerHTML = style === 'search' ? listPickHtml('add', state.addCtx)
-      : allContexts(cats()).map((c) => `<button type="button" data-ctx="${esc(c)}"${c === 'app' ? ' title="Ideas and updates for this app"' : ''}>${esc(ctxName(c))}</button>`).join('');
+      : allContexts(cats()).map((c) => `<button type="button" data-ctx="${esc(c)}"${c === 'app' ? ' title="Ideas and updates for this app"' : rootCtx(c) !== c ? ` title="Shows under ${ctxName(rootCtx(c))}"` : ''}>${esc(ctxName(c))}</button>`).join('');
   }
   for (const b of form.querySelectorAll('[data-ctx]')) b.setAttribute('aria-pressed', String(b.dataset.ctx === state.addCtx));
   form.querySelector('[data-prio]').setAttribute('aria-pressed', String(state.addPrio === 'high'));
@@ -1188,7 +1189,7 @@ function wireAddForm() {
       status: state.addStatus ? cleanStatus(form.elements.status.value) : null,
       note: form.elements.note.value.trim(),
       dueDate: state.addDaily && !cardRef ? null : form.elements.due.value || null,
-      repeat: state.addDaily ? defaultRepeat(state.addCtx) : null, // (a card link: none, set below)
+      repeat: state.addDaily ? defaultRepeat(rootCtx(state.addCtx)) : null, // (a card link: none, set below)
       // Starts: only on the Calendar tab, only for a future day (today or earlier = on the list now).
       startDate: (!state.addDaily || cardRef) && state.view === 'calendar' && form.elements.start.value > state.sched.today ? form.elements.start.value : null,
       priority: state.addPrio,
@@ -1315,7 +1316,7 @@ function openMatch(id) {
   if (!t) return;
   clearAddSearch({ restoreScroll: false });
   // Unfold the list (and block) it's in, so it's there to open.
-  for (const k of [t.context, t.trelloCard ? 'trello' : null, t.source === 'skylight' ? 'skylight' : null]) {
+  for (const k of [rootCtx(t.context), `sub-${t.context}`, t.trelloCard ? 'trello' : null, t.source === 'skylight' ? 'skylight' : null]) {
     if (k && sectionState.collapsed.has(k)) setSectionCollapsed(k, false);
   }
   state.expandedId = id;
@@ -1550,37 +1551,40 @@ function trelloLine(t) {
 }
 
 /**
- * A block of tasks inside a list, right after Daily (Skylight in Home, Trello in Work): only drawn when it
+ * A block of tasks inside a list, right after Daily (Skylight in Home, Trello in Work, your own lists in either): only drawn when it
  * has tasks, reordered among themselves, and folds up on its own (remembered on this device, the same on
  * Tasks and the Calendar). Overdue ones stay in it rather than being pinned with the list's carried-over tasks.
+ * `list` is your own list's id: its block uses that list's colour and pins its carried-over tasks on top of the block.
  */
-function taskBlock(name, cls, label, key, tasks) {
+function taskBlock(name, cls, label, key, tasks, list = null) {
   if (!tasks.length) return '';
   const folded = sectionState.collapsed.has(name) && !searching(); // matches are never folded away
-  const id = `${cls}-list-${key}`;
+  const id = `${list ? name : cls}-list-${key}`;
   return `
     <div class="${cls}-block${folded ? ' collapsed' : ''}">
-      <h3 class="${cls}-head"><button class="section-toggle" data-act="toggle-section" data-section="${name}" aria-expanded="${!folded}" aria-controls="${esc(id)}">
-        <span class="chev" aria-hidden="true">▾</span><span>${esc(label)}</span> <span class="count">${tasks.length}</span></button></h3>
-      <ul class="tasks sortable ${cls}-list" id="${esc(id)}" data-list="${name}-${esc(key)}"${folded ? ' hidden' : ''}>${tasks.map((t) => taskRow(t, { drag: true, block: name })).join('')}</ul>
+      <h3 class="${cls}-head"><button class="section-toggle" data-act="toggle-section" data-section="${esc(name)}" aria-expanded="${!folded}" aria-controls="${esc(id)}">
+        <span class="chev" aria-hidden="true">▾</span><span${list ? ` class="ctx-${esc(list)}"` : ''}>${esc(label)}</span> <span class="count">${tasks.length}</span></button></h3>
+      <ul class="tasks sortable ${cls}-list" id="${esc(id)}" data-list="${esc(name)}-${esc(key)}"${folded ? ' hidden' : ''}>${tasks.map((t) => taskRow(t, { drag: true, block: list ? null : name })).join('')}</ul>
     </div>`;
 }
 
-function section(key, title, tasks, { secondary = false, emptyText = null, sortable = true, daily = [], dailyDone = 0, dailyDay = null, collapsible = false, skylight = [], trello = [] } = {}) {
-  if (!tasks.length && !daily.length && !skylight.length && !trello.length && !emptyText) return '';
+function section(key, title, tasks, { secondary = false, emptyText = null, sortable = true, daily = [], dailyDone = 0, dailyDay = null, collapsible = false, skylight = [], trello = [], lists = [] } = {}) {
+  const inLists = lists.reduce((n, l) => n + l.tasks.length, 0); // tasks in your own lists inside this one
+  if (!tasks.length && !daily.length && !skylight.length && !trello.length && !inLists && !emptyText) return '';
   // Daily tasks: their own block at the top of the list, only once there's at least one.
   const dailyBlock = daily.length ? `
     <div class="daily-block">
       <h3 class="daily-head">Daily <span class="count">${!dailyDay || dailyDay === state.sched.today
         ? `${dailyDone} of ${daily.length} done today` : `${daily.length} daily`}</span></h3>
-      <ul class="tasks sortable daily-list" data-list="daily-${key}">${daily.map((t) => taskRow(t, { drag: true, dailyDay })).join('')}</ul>
+      <ul class="tasks sortable daily-list" data-list="daily-${key}">${daily.map((t) => taskRow(t, { drag: true, dailyDay, showContext: rootCtx(t.context) !== t.context })).join('')}</ul>
     </div>` : '';
-  const blocks = dailyBlock + taskBlock('skylight', 'sky', 'Skylight', key, skylight) + taskBlock('trello', 'trello', 'Trello', key, trello);
-  const hasBlocks = daily.length || skylight.length || trello.length;
+  const blocks = dailyBlock + taskBlock('skylight', 'sky', 'Skylight', key, skylight) + taskBlock('trello', 'trello', 'Trello', key, trello)
+    + lists.map((l) => taskBlock(`sub-${l.id}`, 'own', ctxName(l.id), key, l.tasks, l.id)).join('');
+  const hasBlocks = daily.length || skylight.length || trello.length || inLists;
   // Today's Work, Home and App lists fold up under their heading; the count stays visible.
   if (collapsible) {
     const isCollapsed = sectionState.collapsed.has(key) && !searching();
-    const count = tasks.length + daily.length + skylight.length + trello.length;
+    const count = tasks.length + daily.length + skylight.length + trello.length + inLists;
     const head = `<h2><button class="section-toggle" data-act="toggle-section" data-section="${esc(key)}" aria-expanded="${!isCollapsed}" aria-controls="section-${esc(key)}">
       <span class="chev" aria-hidden="true">▾</span><span class="section-title${/^c-/.test(key) ? ` ctx-${esc(key)}` : ''}">${esc(title)}</span> <span class="count">${count || ''}</span></button></h2>`;
     if (isCollapsed) return `<section class="section collapsed${secondary ? ' secondary' : ''}">${head}<div id="section-${esc(key)}" hidden></div></section>`;
@@ -1641,6 +1645,9 @@ function initCategorySortable(root) {
   });
 }
 
+/** Your own lists inside Work or Home, for section(): [{ id, tasks }]. `f` narrows them to what matches a search. */
+const listsIn = (v, key, f = (l) => l) => (v.under[key] || []).map((id) => ({ id, tasks: f(v[id]) }));
+
 function todayHtml() {
   const v = buildTodayView(state.tasks, state.sched, { categories: cats() });
   // Typing in Add a task narrows every list to what matches; tasks that aren't on this list
@@ -1669,7 +1676,7 @@ function todayHtml() {
       continue;
     }
     const daily = key === 'work' ? v.dailyWork : v.dailyHome;
-    const opts = { daily, dailyDone: v.dailyDone(daily), collapsible: true, skylight: key === 'home' ? v.skylightHome : [], trello: key === 'work' ? v.trelloWork : [] };
+    const opts = { daily, dailyDone: v.dailyDone(daily), collapsible: true, skylight: key === 'home' ? v.skylightHome : [], trello: key === 'work' ? v.trelloWork : [], lists: listsIn(v, key) };
     if (primary) parts.push(section(key, label, list, { ...opts, emptyText: key === 'work' ? 'No work tasks left today.' : 'Nothing on the home list.' }));
     // "for the next work day" only once today's work is over (or on a day off), not before work starts.
     else parts.push(section(key, key === 'work' && (state.sched.workDayOver || !state.sched.isWorkday) ? 'Work, for the next work day' : label, list, { ...opts, secondary: true }));
@@ -1702,7 +1709,7 @@ function searchTodayHtml(v, f) {
     const daily = f(key === 'work' ? v.dailyWork : v.dailyHome);
     parts.push(section(key, label, f(v[key]), {
       secondary, collapsible: true, daily, dailyDone: v.dailyDone(daily),
-      skylight: key === 'home' ? f(v.skylightHome) : [], trello: key === 'work' ? f(v.trelloWork) : [],
+      skylight: key === 'home' ? f(v.skylightHome) : [], trello: key === 'work' ? f(v.trelloWork) : [], lists: listsIn(v, key, f),
     }));
   }
   const done = f(v.done);
@@ -1722,7 +1729,7 @@ function calendarHtml() {
   const mode = state.settings.calendarMode;
   const dayOpts = {
     mode, today: state.sched.today, timeZone: resolveTimeZone(state.settings),
-    workDate: state.sched.workDate, workDayOver: state.sched.workDayOver,
+    workDate: state.sched.workDate, workDayOver: state.sched.workDayOver, workLists: state.sched.workLists,
   };
   const previewDay = state.sched.workDate > state.sched.today ? state.sched.workDate : null;
   const grid = monthGrid(c.year, c.month0).flat();
@@ -1754,9 +1761,9 @@ function calendarHtml() {
   const v = buildTodayView(tasksForDay(state.tasks, c.selected, dayOpts), state.sched, { includeNotStarted: true, categories: cats() });
   const dayDaily = dailyForDay(state.tasks, c.selected, dailyOpts);
   const isToday = c.selected === state.sched.today;
-  const total = v.order.reduce((sum, key) => sum + v[key].length, v.unsorted.length) + dayDaily.length + v.skylightHome.length + v.trelloWork.length;
+  const total = [...v.order, ...v.under.work, ...v.under.home].reduce((sum, key) => sum + v[key].length, v.unsorted.length) + dayDaily.length + v.skylightHome.length + v.trelloWork.length;
   const lists = [section('cal-none', 'Needs sorting', v.unsorted)];
-  const dailyKey = (t) => (knownCtx(t.context) && t.context !== 'app' ? t.context : 'home'); // a daily task's list on the Calendar
+  const dailyKey = (t) => (knownCtx(t.context) && t.context !== 'app' ? rootCtx(t.context) : 'home'); // a daily task's list on the Calendar
   for (const key of v.order) {
     const daily = key === 'app' ? [] : dayDaily.filter((t) => dailyKey(t) === key);
     lists.push(section(`cal-${key}`, ctxName(key), v[key], {
@@ -1765,6 +1772,7 @@ function calendarHtml() {
       dailyDay: c.selected,
       skylight: key === 'home' ? v.skylightHome : [],
       trello: key === 'work' ? v.trelloWork : [],
+      lists: listsIn(v, key),
     }));
   }
   const pressed = (m) => `aria-pressed="${mode === m}"`;
@@ -1858,13 +1866,13 @@ function timeHtml() {
       return ownRow + assignRow(g.taskId, own.title, own.context, d, weekCards) + g.subs.sort((a, b) => b.seconds - a.seconds).map((x) => lineRow(x, d, true)).join('');
     }).join('');
     const addOpen = state.timeAddDay === d;
-    // Choices for "+ Add time": open Work tasks and their open subtasks, plus Work time already on this week. A to Z.
+    // Choices for "+ Add time": open Work tasks (your lists inside Work too, if they have timers) and their open subtasks, plus Work time already on this week. A to Z.
     const choices = [];
-    for (const t of state.tasks.filter((x) => x.context === 'work' && (!x.completedAt || x.completedOn === today))) {
+    for (const t of state.tasks.filter((x) => rootCtx(x.context) === 'work' && listHasTimers(x.context, cats()) && (!x.completedAt || x.completedOn === today))) {
       choices.push({ key: timeKey(t.id), label: t.title });
       for (const st of (t.subtasks || []).filter((x) => !x.archived)) choices.push({ key: timeKey(t.id, st.id), label: `${t.title} › ${st.title}` });
     }
-    for (const x of Object.values(perLine)) if (x.context === 'work' && !choices.some((c) => c.key === x.key)) choices.push({ key: x.key, label: x.subtaskId ? `${x.taskTitle ?? 'Task'} › ${x.title}` : x.title });
+    for (const x of Object.values(perLine)) if (rootCtx(x.context) === 'work' && !choices.some((c) => c.key === x.key)) choices.push({ key: x.key, label: x.subtaskId ? `${x.taskTitle ?? 'Task'} › ${x.title}` : x.title });
     choices.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base', numeric: true }));
     return `<section class="time-day${d === today ? ' today' : ''}">
       <h3><span>${esc(formatDay(d, { weekday: 'long', month: 'short', day: 'numeric' }))}</span><span class="time-total">${dayTotal ? esc(formatDuration(dayTotal)) : ''}</span></h3>
@@ -1905,7 +1913,7 @@ const cardTimePrompt = (days, { tasks = [...state.tasks, ...[...lookedUp.values(
 /** Show Copy for Claude: time on a card or to split, or on a Work task finished on an earlier day (it may have one: looked up when copying). */
 const cardTimeOn = (days) => {
   const r = cardTimePrompt(days);
-  return r.count > 0 || r.splitUsed || r.skipped.some((x) => x.reason === 'unknown' && x.context === 'work');
+  return r.count > 0 || r.splitUsed || r.skipped.some((x) => x.reason === 'unknown' && rootCtx(x.context) === 'work');
 };
 
 // Tasks finished on an earlier day aren't loaded; the Time tab looks up the ones with time in the
@@ -1939,8 +1947,9 @@ function cardsWorkedOn(days, totals) {
 /** Under a task with no card of its own (not Home): where its time on day `d` goes for Copy for Claude. */
 function assignRow(taskId, title, context, d, weekCards) {
   const t = knownTask(taskId);
-  if (t?.trelloCard || (t?.context ?? context) === 'home') return '';
   const cur = state.settings.timeAssign?.[d]?.[taskId] || '';
+  // One picked before its list moved into Home still shows, so it can be changed.
+  if (t?.trelloCard || (!cur && rootCtx(t?.context ?? context) === 'home')) return '';
   const opts = [{ v: '', label: 'Not sent to Trello' }, { v: 'split', label: 'Split between active cards' },
     ...weekCards.map((c) => ({ v: c.card, label: c.label }))];
   if (cur && !opts.some((o) => o.v === cur)) opts.push({ v: cur, label: [...state.tasks, ...lookedUp.values()].find((x) => x?.trelloCard === cur)?.title ?? `Card ${cur}` });
@@ -2143,6 +2152,8 @@ function catRowHtml(c) {
     <input type="text" data-cat-name value="${esc(c.name)}" maxlength="${MAX_CATEGORY_NAME}" aria-label="List name">
     <label class="chk" title="Start/stop timers on its tasks, counted on the Time tab"><input type="checkbox" data-cat-timers ${c.timers ? 'checked' : ''}>Timers</label>
     <label class="chk" title="Its tasks can repeat every day (Daily)"><input type="checkbox" data-cat-daily ${c.daily ? 'checked' : ''}>Daily / Repeats</label>
+    <label class="where" title="On its own below Work and Home, or as a block inside one of them">Show <select data-cat-parent aria-label="Where ${esc(c.name)} shows">
+      ${[['', 'On its own'], ['work', 'Under Work'], ['home', 'Under Home']].map(([v, l]) => `<option value="${v}"${(c.parent || '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
     <span class="cat-tools">
       <button type="button" class="plain" data-act="cat-up" aria-label="Move ${esc(c.name)} up" title="Move up">↑</button>
       <button type="button" class="plain" data-act="cat-down" aria-label="Move ${esc(c.name)} down" title="Move down">↓</button>
@@ -2159,6 +2170,7 @@ function formCategories(form) {
     color: li.querySelector('[data-cat-color]').value.toUpperCase(),
     timers: li.querySelector('[data-cat-timers]').checked,
     daily: li.querySelector('[data-cat-daily]').checked,
+    parent: li.querySelector('[data-cat-parent]').value || null,
   }));
 }
 
@@ -2206,7 +2218,7 @@ function redrawOffLists(form, { daysOff = formDaysOff(form), holidays = formHoli
 function listsSettingsHtml(s) {
   return `
     <h2>Lists</h2>
-    <p class="hint" style="margin:0">Work and Home swap places with your work hours, and App holds ideas for this app. Lists you add here show below Work and Home, in this order (use the arrows to change it). Choose for each list whether its tasks get timers and can repeat.</p>
+    <p class="hint" style="margin:0">Work and Home swap places with your work hours, and App holds ideas for this app. Lists you add here show below Work and Home, or as a block inside one of them (like Trello and Skylight) if you pick Under Work or Under Home. They keep this order (use the arrows to change it). Choose for each list whether its tasks get timers and can repeat.</p>
     <ul class="cat-list" id="cat-list">${s.categories.map(catRowHtml).join('')}</ul>
     <div class="cat-add">
       <input type="text" data-cat-new maxlength="${MAX_CATEGORY_NAME}" placeholder="New list, e.g. Side projects" aria-label="New list name">
@@ -2671,7 +2683,7 @@ function wireView() {
         if (['work', 'home', 'app', 'needs sorting', 'daily', ...current.map((c) => c.name.toLowerCase())].includes(name.toLowerCase())) {
           toast(`There's already a list called ${name}.`); break;
         }
-        const c = { id: newCategoryId(), name: name.slice(0, MAX_CATEGORY_NAME), color: nextCategoryColor(current, fixedListColors()), timers: true, daily: true };
+        const c = { id: newCategoryId(), name: name.slice(0, MAX_CATEGORY_NAME), color: nextCategoryColor(current, fixedListColors()), timers: true, daily: true, parent: null };
         form.querySelector('#cat-list').insertAdjacentHTML('beforeend', catRowHtml(c));
         input.value = '';
         settingsDirty = true;
@@ -3008,7 +3020,7 @@ function wireView() {
       const t = find(id);
       const days = el.value;
       const patch = days
-        ? { repeat: { ...(t.repeat || defaultRepeat(t.context)), days }, dueDate: null, startDate: null }
+        ? { repeat: { ...(t.repeat || defaultRepeat(rootCtx(t.context))), days }, dueDate: null, startDate: null }
         : { repeat: null };
       guarded(async () => {
         await patchTask(id, patch);

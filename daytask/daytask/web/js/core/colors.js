@@ -138,7 +138,7 @@ export function categoryCss(categories, theme) {
     return [
       `.task.ctx-${id}:not(.is-daily){--ctx:${fill}}`,
       `.task.ctx-${id}:not(.is-daily){border-left-color:${fill}}`,
-      `.meta .ctx-${id},.section-title.ctx-${id}{color:${text}}`,
+      `.meta .ctx-${id},.section-title.ctx-${id},.own-head .ctx-${id}{color:${text}}`,
       `.ctx-dot.ctx-${id},.dots .ctx-${id}{background:${fill}}`,
       `.seg button[aria-pressed="true"][data-ctx="${id}"],.seg button[aria-pressed="true"][data-val="${id}"]{background:${fill};color:${on}}`,
       `.classify button[data-val="${id}"]{color:${text};border-color:${text}}`,

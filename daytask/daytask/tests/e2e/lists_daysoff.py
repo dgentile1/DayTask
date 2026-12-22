@@ -9,7 +9,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from settings_popups import settings_aware  # Settings fields live in popups
 
 WEB = os.path.join(HERE, '..', '..', 'web')
-db = {'tasks': [], 'user_settings': [], 'import_log': [], 'time_entries': []}
+# Lists are picked with buttons here (the search box is the default: Settings > Lists > Picking a list).
+db = {'tasks': [], 'user_settings': [{'user_id': 'u1', 'settings': {'listPicker': {'add': 'buttons', 'classify': 'buttons', 'editor': 'buttons'}}}],
+      'import_log': [], 'time_entries': []}
 pages = []
 
 def matches(row, f):
@@ -213,6 +215,44 @@ with sync_playwright() as p:
     check(li.locator(f'[data-act="ctx"][data-val="{side_id}"]').get_attribute('aria-pressed') == 'true' and li.locator('select[data-repeat]').count() == 1,
           'editor: list selected, Repeats offered')
     li.locator('[data-act="collapse"]').click(); pg.wait_for_timeout(150)
+    # --- a list inside Work: a block there, like Trello, instead of a section of its own
+    garage_id = saved['categories'][0]['id']
+    pg.click('.tabs [data-view="settings"]'); pg.wait_for_timeout(200)
+    pg.select_option(f'.cat-row[data-cat-id="{garage_id}"] [data-cat-parent]', 'work')
+    no_overflow(pg, 'Settings lists with where they show')
+    pg.click('#settings-form button[type=submit]'); pg.wait_for_timeout(500)
+    check([c['parent'] for c in db['user_settings'][0]['settings']['categories']] == ['work', None], 'Under Work saved for Garage only')
+    pg.click('.tabs [data-view="today"]'); pg.wait_for_timeout(200)
+    check(pg.locator('.own-block').count() == 0, 'no block until the list has tasks')
+    add('Sweep floor', garage_id); add('Fix door', garage_id)
+    block = pg.locator('#section-work .own-block')
+    check(block.count() == 1 and 'Garage' in block.locator('h3').inner_text() and '2' in block.locator('.count').inner_text(), 'Garage is a block inside Work')
+    check('Garage' not in pg.eval_on_selector_all('.section-title', 'e => e.map(x => x.textContent)'), 'and has no section of its own')
+    check(titles(pg, f'sub-{garage_id}-work') == ['Sweep floor', 'Fix door'] and titles(pg, 'work') == ['Plain work task'], 'its tasks are in the block, not the Work list')
+    check(pg.locator('[data-section="work"] .count').inner_text() == '3', 'the Work count includes them')
+    pg.screenshot(path=os.path.join(HERE, 'list-under-work.png'), full_page=True)
+    a, b = boxes(pg, block.locator('li.task', has_text='Fix door').locator('.drag'), block.locator('li.task', has_text='Sweep floor').locator('.drag'))
+    pg.mouse.move(a['x'] + a['width'] / 2, a['y'] + a['height'] / 2); pg.mouse.down()
+    pg.mouse.move(a['x'] + a['width'] / 2, a['y'] - 10, steps=8); pg.mouse.move(b['x'] + b['width'] / 2, b['y'] - 6, steps=12); pg.wait_for_timeout(250)
+    pg.mouse.up(); pg.wait_for_timeout(400)
+    check(titles(pg, f'sub-{garage_id}-work') == ['Fix door', 'Sweep floor'], f'dragging reorders inside the block: {titles(pg, f"sub-{garage_id}-work")}')
+    block.locator('.section-toggle').click(); pg.wait_for_timeout(200)
+    check(block.locator('ul').is_hidden() and pg.locator('li.task', has_text='Plain work task').is_visible(), 'the block folds on its own')
+    pg.fill('#add input[name=title]', 'Sweep'); pg.wait_for_timeout(300)
+    check(pg.locator('li.task', has_text='Sweep floor').is_visible(), 'search finds a task in a folded block')
+    pg.press('#add input[name=title]', 'ArrowDown'); pg.press('#add input[name=title]', 'Enter'); pg.wait_for_timeout(300)
+    sweep = pg.locator('li.task', has=pg.locator('.editor, [data-act="collapse"]'))
+    check(sweep.count() == 1 and sweep.is_visible() and block.locator('.section-toggle').get_attribute('aria-expanded') == 'true', 'opening a match unfolds its block')
+    pg.locator('[data-act="collapse"]').click(); pg.wait_for_timeout(200)
+    # a Daily task in it joins Work's Daily section, named
+    pg.click(f'#add [data-ctx="{garage_id}"]'); pg.click('#add [data-daily]')
+    add('Check heater')
+    daily = pg.locator('#section-work .daily-block li.task', has_text='Check heater')
+    check(daily.count() == 1 and 'Garage' in daily.locator('.meta').inner_text() and row('Check heater')['repeat']['days'] == 'work', "its Daily task is in Work's Daily, on work days")
+    pg.click('.tabs [data-view="calendar"]'); pg.wait_for_timeout(200)
+    check(pg.locator('#view .own-block li.task').count() == 2 and pg.locator('#view .daily-block li.task', has_text='Check heater').count() == 1, 'the Calendar shows the block and the Daily task too')
+    no_overflow(pg, 'Calendar with a list under Work')
+    pg.click('.tabs [data-view="today"]'); pg.wait_for_timeout(200)
     # --- day off: Wed Nov 4
     pg.close()
     off = open_page(browser, 400, 1000, '2026-11-04T16:00:00Z', 'dayoff')  # Wed 10:00 CST, PTO
