@@ -694,7 +694,13 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
 }
 .cat-row input[type=text] { flex: 1 1 140px; min-width: 0; }
 .cat-row input[type=color] { width: 40px; height: 30px; padding: 2px; flex: none; background: var(--surface); }
-.cat-row label.chk, .cat-row label.where, .tab-row label.chk { display: inline-flex; align-items: center; gap: 4px; font-size: .9rem; white-space: nowrap; }
+.settings-dlg-body label.chk, .cat-row label.where { display: inline-flex; align-items: center; gap: 6px; font-size: .9rem; white-space: nowrap; }
+.settings-dlg-body label.chk input { flex: none; width: 16px; height: 16px; margin: 0; padding: 0; } /* not the full width other boxes get */
+/* The name and its buttons on one line; the ticks and where it shows under them, each kept together. */
+.cat-row .cat-checks, .cat-row .cat-where { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; }
+.cat-row .cat-where { gap: 6px; }
+.cat-row .cat-checks { margin-right: 8px; }
+@media (max-width: 480px) { .cat-row .cat-checks, .cat-row .cat-where { flex-basis: 100%; margin-right: 0; } .cat-row .cat-tools { order: 1; } } /* no room beside the name */
 .cat-row label.where[hidden] { display: none; }
 .cat-row .cat-tools, .tab-row .cat-tools { display: inline-flex; gap: 4px; margin-left: auto; }
 .cat-row .cat-tools button, .tab-row .cat-tools button { min-width: 32px; }

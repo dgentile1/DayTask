@@ -2156,16 +2156,20 @@ function catRowHtml(c) {
   return `<li class="cat-row" data-cat-id="${esc(c.id)}" style="--cat:${esc(c.color)}">
     <input type="color" data-cat-color value="${esc(c.color.toLowerCase())}" aria-label="Color for ${esc(c.name)}">
     <input type="text" data-cat-name value="${esc(c.name)}" maxlength="${MAX_CATEGORY_NAME}" aria-label="List name">
-    <label class="chk" title="Start/stop timers on its tasks, counted on the Time tab"><input type="checkbox" data-cat-timers ${c.timers ? 'checked' : ''}>Timers</label>
-    <label class="chk" title="Its tasks can repeat every day (Daily)"><input type="checkbox" data-cat-daily ${c.daily ? 'checked' : ''}>Daily / Repeats</label>
-    <label class="where" title="On its own below Work and Home, or as a block inside one of them">Show <select data-cat-parent aria-label="Where ${esc(c.name)} shows">
-      ${[['', 'On its own'], ['work', 'Under Work'], ['home', 'Under Home']].map(([v, l]) => `<option value="${v}"${(c.parent || '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-    <label class="where" data-cat-place-wrap title="Above or below the other tasks in Work or Home"${c.parent ? '' : ' hidden'}><select data-cat-place aria-label="${esc(c.name)}: above or below the other tasks">
-      ${[['above', 'Above its tasks'], ['below', 'Below its tasks']].map(([v, l]) => `<option value="${v}"${(c.place || 'above') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
     <span class="cat-tools">
       <button type="button" class="plain" data-act="cat-up" aria-label="Move ${esc(c.name)} up" title="Move up">↑</button>
       <button type="button" class="plain" data-act="cat-down" aria-label="Move ${esc(c.name)} down" title="Move down">↓</button>
       <button type="button" class="danger" data-act="cat-del" aria-label="Remove the list ${esc(c.name)}">Remove</button>
+    </span>
+    <span class="cat-checks">
+    <label class="chk" title="Start/stop timers on its tasks, counted on the Time tab"><input type="checkbox" data-cat-timers ${c.timers ? 'checked' : ''}>Timers</label>
+    <label class="chk" title="Its tasks can repeat every day (Daily)"><input type="checkbox" data-cat-daily ${c.daily ? 'checked' : ''}>Daily / Repeats</label>
+    </span>
+    <span class="cat-where">
+    <label class="where" title="On its own below Work and Home, or as a block inside one of them">Show <select data-cat-parent aria-label="Where ${esc(c.name)} shows">
+      ${[['', 'On its own'], ['work', 'Under Work'], ['home', 'Under Home']].map(([v, l]) => `<option value="${v}"${(c.parent || '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="where" data-cat-place-wrap title="Above or below the other tasks in Work or Home"${c.parent ? '' : ' hidden'}><select data-cat-place aria-label="${esc(c.name)}: above or below the other tasks">
+      ${[['above', 'Above its tasks'], ['below', 'Below its tasks']].map(([v, l]) => `<option value="${v}"${(c.place || 'above') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
     </span>
   </li>`;
 }
@@ -2382,7 +2386,7 @@ function settingsHtml() {
     <p class="hint" style="margin:0">Granola adds action items for these names. Skylight pulls chores for the chore-chart profiles with these names.</p>
     <label>Skylight lists to include (comma separated)<input type="text" name="skylightLists" value="${esc(s.skylightLists.join(', '))}" placeholder="None: chores only"></label>
     <p class="hint" style="margin:0">Unfinished items on these Skylight lists come in along with your chores. Use the list names exactly as Skylight shows them.</p>
-    <label><input type="checkbox" name="skylightAutoPull" ${s.skylightAutoPull ? 'checked' : ''}> Pull from Skylight when the app opens</label>
+    <label class="chk"><input type="checkbox" name="skylightAutoPull" ${s.skylightAutoPull ? 'checked' : ''}>Pull from Skylight when the app opens</label>
     <h2>Meeting notes</h2>
     <div class="granola-key-row">
       <span>Meeting notes: <strong>${state.granola.connected ? `Granola connected${state.granola.plan ? ` (${esc(state.granola.plan)} plan)` : ''}` : 'Granola not connected'}</strong></span>
