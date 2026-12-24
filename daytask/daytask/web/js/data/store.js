@@ -68,6 +68,11 @@ export async function loadDoneSkylightTasks(since) {
     .eq('source', 'skylight').not('completed_at', 'is', null).gte('completed_on', since));
   return rows.map(fromRow);
 }
+/** Tasks checked off on `fromDay` or later, for the Done tab. */
+export async function loadDone(fromDay) {
+  const rows = check(await sb.from('tasks').select(COLS).or(`completed_on.gte.${fromDay}`));
+  return rows.map(fromRow);
+}
 export async function insertTask(task) {
   return fromRow(check(await sb.from('tasks').insert(toRow(task)).select(COLS).single()));
 }

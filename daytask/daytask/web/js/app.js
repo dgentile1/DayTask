@@ -25,6 +25,7 @@ import {
   startTimer, stopTimer, applyChanges, runningEntry, runningEntries, dayTotals, taskDaySeconds, setDayTotal, autoStopAt, timeKey, entryKey,
   formatDuration, parseDuration, weekDays,
 } from './core/timer.js';
+import { doneByDay } from './core/history.js';
 import { COLOR_KEYS, COLOR_LABELS, DEFAULT_COLORS } from './core/colors.js';
 import { searchTerms, searchTasks, highlightParts } from './core/search.js';
 
@@ -34,6 +35,7 @@ const state = {
   sched: null,
   tasks: [],
   view: 'today',
+  done: { span: 30, from: null, tasks: [], loading: false, offline: false }, // the Done tab: days back shown, and what was fetched
   expandedId: null,
   online: false,
   entries: [],         // time entries (last 9 weeks + anything running)
@@ -230,8 +232,36 @@ async function reload() {
   state.tasks = tasks;
   await applySchedule();
   render();
+  if (state.view === 'done') await loadDoneTasks();
   // Hours pushed out on another device after this one switched to Home: ask.
   if (prevSettings) askIfWorkComesBack(prevSettings, settings);
+}
+
+/** Fetch what the Done tab shows. Its own list: the main one only holds open tasks and today's. */
+async function loadDoneTasks() {
+  const from = addDays(state.sched.today, 1 - state.done.span);
+  state.done.loading = true;
+  try {
+    const { tasks, offline } = await sync.loadDone(from);
+    // Offline, keep what was already fetched rather than emptying the page.
+    if (!offline) Object.assign(state.done, { tasks, from });
+    state.done.offline = offline;
+  } finally {
+    state.done.loading = false;
+    render();
+  }
+}
+
+/** Uncheck a task from the Done tab. Older ones aren't in the main list yet, so add it first. */
+async function reopenTask(id) {
+  if (!find(id)) {
+    const old = state.done.tasks.find((t) => t.id === id);
+    if (!old) return;
+    state.tasks.push({ ...old });
+  }
+  state.done.tasks = state.done.tasks.filter((t) => t.id !== id);
+  await setDone(id, false);
+  toast(`Back on your list: ${find(id)?.title ?? ''}`);
 }
 
 /** Recompute the clock state (work or home mode) and send the daily due-date reminder. */
@@ -1623,7 +1653,7 @@ function section(key, title, tasks, { secondary = false, emptyText = null, sorta
 // ---------------------------------------------------------------- views
 function renderView() {
   for (const b of document.querySelectorAll('.tabs button')) {
-    if (b.dataset.view === state.view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    if (b.dataset.view === (state.view === 'done' ? 'settings' : state.view)) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   }
   const view = $('#view');
   if (state.view === 'today') view.innerHTML = todayHtml();
@@ -1631,6 +1661,7 @@ function renderView() {
   else if (state.view === 'import') view.innerHTML = importHtml();
   else if (state.view === 'time') view.innerHTML = timeHtml();
   else if (state.view === 'notes') view.innerHTML = state.noteOpen ? noteDetailHtml() : notesHtml();
+  else if (state.view === 'done') view.innerHTML = doneHtml();
   else { view.innerHTML = settingsHtml(); showSettingsDialog(); }
   initSortables(view);
   initSubtaskSortables(view);
@@ -1729,6 +1760,40 @@ function searchTodayHtml(v, f) {
       <ul class="tasks">${done.map((t) => taskRow(t, { drag: false, showContext: true })).join('')}</ul></section>`);
   }
   return parts.join('');
+}
+
+function doneHtml() {
+  const { today } = state.sched;
+  const d = state.done;
+  const from = addDays(today, 1 - d.span);
+  const groups = doneByDay(d.tasks, state.tasks).filter((g) => g.day >= from);
+  const total = groups.reduce((n, g) => n + g.tasks.length, 0);
+  const dayName = (day) => {
+    const date = formatDay(day, { weekday: 'long', month: 'short', day: 'numeric', ...(day.slice(0, 4) !== today.slice(0, 4) && { year: 'numeric' }) });
+    if (day === today) return `Today, ${date}`;
+    return day === addDays(today, -1) ? `Yesterday, ${date}` : date;
+  };
+  const row = (t) => {
+    const time = new Date(t.completedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZone: tz() });
+    const list = t.context && knownCtx(t.context) ? t.context : null;
+    return `<li class="done-row" data-id="${esc(t.id)}">
+      <span class="ctx-dot ctx-${esc(list || 'none')}"></span>
+      <span class="done-title">${esc(t.title)}
+        <span class="meta">${list ? `<span class="ctx-${esc(list)}">${esc(ctxName(list))}</span>` : ''}<span>${esc(time)}</span></span></span>
+      <button class="plain" data-act="reopen" aria-label="Reopen ${esc(t.title)}">Reopen</button>
+    </li>`;
+  };
+  return `
+  <div class="panel">
+    <div><button class="link" data-act="done-back">‹ Settings</button></div>
+    <h2>Finished tasks</h2>
+    <p class="hint" style="margin:0">${total} in the last ${d.span} days.${d.offline ? ' You\'re offline, so older ones may be missing.' : d.loading ? ' Loading…' : ''}</p>
+  </div>
+  ${groups.map((g) => `<section class="section done-day">
+    <h2>${esc(dayName(g.day))} <span class="count">${g.tasks.length}</span></h2>
+    <ul class="done-list">${g.tasks.map(row).join('')}</ul></section>`).join('')}
+  ${!groups.length && !d.loading ? '<p class="empty">Nothing finished in this stretch.</p>' : ''}
+  <p class="done-more"><button class="plain" data-act="done-more"${d.loading ? ' disabled' : ''}>Show 30 more days</button></p>`;
 }
 
 function calendarHtml() {
@@ -2462,6 +2527,9 @@ function settingsHtml() {
       <button type="button" class="settings-btn" data-act="settings-open" data-group="${g.id}">
         <span class="t">${esc(g.title)}</span><span class="d">${esc(settingsSummary(g.id, s))}</span><span class="chev" aria-hidden="true">›</span>
       </button>`).join('')}
+      <button type="button" class="settings-btn" data-act="done-open">
+        <span class="t">Finished tasks</span><span class="d">What you checked off, by day</span><span class="chev" aria-hidden="true">›</span>
+      </button>
     </div>
     ${SETTINGS_GROUPS.map(dialog).join('')}
   </form>`;
@@ -2792,6 +2860,14 @@ function wireView() {
         guarded(async () => { await saveExtension(endWorkDayNow(state.settings, new Date())); toast('Done for today. Home tasks are on top'); });
         break;
       }
+      case 'reopen': guarded(() => reopenTask(btn.closest('[data-id]').dataset.id)); break;
+      case 'done-open':
+        // Leaving Settings this way discards unsaved edits, like switching tabs does.
+        if (settingsDirty) applyTheme(state.settings);
+        settingsDirty = false;
+        state.view = 'done'; render(); window.scrollTo(0, 0); guarded(loadDoneTasks); break;
+      case 'done-back': state.view = 'settings'; render(); break;
+      case 'done-more': state.done.span += 30; guarded(loadDoneTasks); break;
       case 'reset-day-order': guarded(resetDayOrder); break;
       case 'status-toggle': {
         const t = find(id); const key = `task:${id}`;

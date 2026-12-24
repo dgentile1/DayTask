@@ -66,6 +66,22 @@ export async function loadAll(today) {
   }
 }
 
+/**
+ * Finished tasks from `fromDay` on, with unsent changes on top. Only today's are kept on the
+ * device, so offline this returns none and says so: { tasks, offline }.
+ */
+export async function loadDone(fromDay) {
+  try {
+    const rows = await store.loadDone(fromDay);
+    markReachable(true);
+    return { tasks: applyOutbox(rows, {}, outbox).tasks, offline: false };
+  } catch (err) {
+    if (!isRetryable(err)) throw err;
+    markReachable(false);
+    return { tasks: [], offline: true };
+  }
+}
+
 /** Keep the device copy current. Called by the app after every load and change. */
 export function snapshot(userId, tasks, settings, entries = cache?.entries ?? []) {
   cache = { userId, tasks, settings, entries, importFps: cache?.importFps ?? [], savedAt: new Date().toISOString() };
