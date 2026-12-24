@@ -13,9 +13,12 @@ _OPEN_FOR = """(sel) => {
   let el = null;
   try { el = document.querySelector(sel); } catch { return false; }
   const dlg = el && el.closest('dialog.settings-dlg');
-  if (!dlg || dlg.open) return false;
+  if (!dlg) return false;
+  if (dlg.open) { for (const d of dlg.querySelectorAll('details.set-sec')) d.open = true; return false; }
   for (const d of document.querySelectorAll('dialog.settings-dlg[open]')) d.close(); // keeps its edits in the form
   document.querySelector(`[data-act="settings-open"][data-group="${dlg.id.slice(5)}"]`).click();
+  // Sections start folded; unfold them so their fields can be used.
+  for (const d of dlg.querySelectorAll('details.set-sec')) d.open = true;
   return true;
 }"""
 

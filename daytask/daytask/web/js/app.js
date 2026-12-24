@@ -2359,6 +2359,19 @@ const SETTINGS_GROUPS = [
 ];
 let settingsGroup = null; // the open Settings popup, kept open across redraws (e.g. a sync update)
 
+// Each headed section in a popup folds. All start closed every time a popup is opened; which are
+// open is remembered here only so a redraw (e.g. a sync update) doesn't fold them again.
+const settingsSecOpen = new Set();
+function foldSections(group, html) {
+  return html.split(/(?=<h2>)/).map((part) => {
+    const m = /^<h2>(.*?)<\/h2>([\s\S]*)$/.exec(part);
+    if (!m) return part;
+    const key = `${group}:${m[1]}`;
+    return `<details class="set-sec" data-sec="${esc(key)}"${settingsSecOpen.has(key) ? ' open' : ''}>
+      <summary><h2>${m[1]}</h2></summary><div class="set-sec-body">${m[2]}</div></details>`;
+  }).join('');
+}
+
 function settingsSummary(id, s) {
   const names = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   if (id === 'hours') {
@@ -2513,7 +2526,7 @@ function settingsHtml() {
         <h2 id="sdlg-${g.id}-title">${esc(g.title)}</h2>
         <button type="button" class="link settings-x" data-act="settings-cancel" aria-label="Close" title="Close">×</button>
       </div>
-      <div class="settings-dlg-body">${body[g.id]}</div>
+      <div class="settings-dlg-body">${foldSections(g.id, body[g.id])}</div>
       <div class="settings-dlg-foot">
         ${g.id === 'account'
           ? '<button type="button" class="primary" data-act="settings-cancel">Close</button>'
@@ -2865,6 +2878,7 @@ function wireView() {
         // Leaving Settings this way discards unsaved edits, like switching tabs does.
         if (settingsDirty) applyTheme(state.settings);
         settingsDirty = false;
+        state.done.span = 30; // every visit starts at the last 30 days
         state.view = 'done'; render(); window.scrollTo(0, 0); guarded(loadDoneTasks); break;
       case 'done-back': state.view = 'settings'; render(); break;
       case 'done-more': state.done.span += 30; guarded(loadDoneTasks); break;
@@ -3073,7 +3087,10 @@ function wireView() {
       case 'skylight-error-close':
         if (btn.dataset.kind === 'push') state.skylightPushError = null; else state.skylightError = null;
         render(); break;
-      case 'settings-open': settingsGroup = btn.dataset.group; showSettingsDialog(); break;
+      case 'settings-open':
+        settingsSecOpen.clear();
+        for (const d of view.querySelectorAll('.set-sec')) d.open = false;
+        settingsGroup = btn.dataset.group; showSettingsDialog(); break;
       case 'settings-cancel': cancelSettingsDialog(); break;
       case 'signout': {
         const n = sync.status().pending;
@@ -3174,6 +3191,13 @@ function wireView() {
       e.preventDefault(); addSubtaskFromInput(e.target.closest('.sub-new').querySelector('[data-sub-new]'));
     }
   });
+
+  view.addEventListener('toggle', (e) => {
+    const key = e.target.matches?.('.set-sec') && e.target.dataset.sec;
+    if (key) { if (e.target.open) settingsSecOpen.add(key); else settingsSecOpen.delete(key); }
+  }, true);
+  // Save with a bad value in a folded section: unfold it, so the browser can point at the box.
+  view.addEventListener('invalid', (e) => { const d = e.target.closest('.set-sec'); if (d) d.open = true; }, true);
 
   // Remember whether "By task" is open, so refreshes don't fold it away.
   view.addEventListener('toggle', (e) => { if (e.target.matches?.('.time-by-task')) state.timeByTaskOpen = e.target.open; }, true);
