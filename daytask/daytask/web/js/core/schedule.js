@@ -13,7 +13,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   workDays: [1, 2, 3, 4, 5], // 0 = Sunday
   timezone: null,            // null = this device's time zone
   granolaAliases: ['Derrick'],
-  skylightLists: [],         // Skylight list names to pull along with your chores (Import > Skylight)
+  skylightLists: [],         // Skylight list names to pull along with your chores (Notes > Import > Skylight)
   skylightAutoPull: true,    // pull from Skylight each time the app opens
   dueSoonDays: 3,            // remind this many days before a due date (0 = only on the day)
   calendarMode: 'due-only',  // 'due-only' | 'until-due'

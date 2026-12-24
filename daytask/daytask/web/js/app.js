@@ -53,6 +53,7 @@ const state = {
   importDraft: { text: '', title: '', date: '' },
   importResult: null,
   importBusy: false,
+  notesImport: false, // the Notes tab is showing the paste-in import instead of the list or a note
   // Meeting notes (Notes tab)
   notes: [],            // every note's details, removed ones included (data/store.js loadNotes)
   notesLoaded: false,
@@ -107,9 +108,9 @@ function setSubTogglePlace(v) {
 }
 // The tabs along the top: which show, and in what order. Per device. Tasks is always first and
 // Settings always last; the others can be hidden or moved. A hidden tab's page still opens from
-// links that lead there (a date opens Calendar, a note's Make tasks opens Import); only its tab goes.
+// links that lead there (a date opens Calendar); only its tab goes.
 const TABS_KEY = 'daytask.tabs';
-const OPTIONAL_TABS = ['calendar', 'time', 'notes', 'import'];
+const OPTIONAL_TABS = ['calendar', 'time', 'notes'];
 function tabPrefs() {
   let raw = {};
   try { raw = JSON.parse(localStorage.getItem(TABS_KEY)) || {}; } catch { /* storage unavailable */ }
@@ -1660,9 +1661,8 @@ function renderView() {
   const view = $('#view');
   if (state.view === 'today') view.innerHTML = todayHtml();
   else if (state.view === 'calendar') view.innerHTML = calendarHtml();
-  else if (state.view === 'import') view.innerHTML = importHtml();
   else if (state.view === 'time') view.innerHTML = timeHtml();
-  else if (state.view === 'notes') view.innerHTML = state.noteOpen ? noteDetailHtml() : notesHtml();
+  else if (state.view === 'notes') view.innerHTML = state.notesImport ? importHtml() : state.noteOpen ? noteDetailHtml() : notesHtml();
   else if (state.view === 'done') view.innerHTML = doneHtml();
   else { view.innerHTML = settingsHtml(); showSettingsDialog(); }
   initSortables(view);
@@ -2179,6 +2179,7 @@ function importHtml() {
   }
   return `
   <div class="panel">
+    <div><button type="button" class="link" data-act="notes-import-close">‹ ${state.noteOpen ? 'Back to note' : 'All notes'}</button></div>
     <h2>Granola import <span class="badge">Manual</span></h2>
     <ol class="steps">
       <li>Open the meeting in Granola once the enhanced notes are ready.</li>
@@ -3064,6 +3065,8 @@ function wireView() {
         document.querySelector(`.task[data-id="${CSS.escape(btn.dataset.id)}"]`)?.scrollIntoView({ block: 'center' });
         break;
       case 'import': doImport([]); break;
+      case 'notes-import': state.notesImport = true; state.catEditing = false; render({ force: true }); window.scrollTo(0, 0); break;
+      case 'notes-import-close': state.notesImport = false; render({ force: true }); window.scrollTo(0, 0); break;
       case 'note-open': openNote(btn.dataset.note); break;
       case 'note-back': if (!leaveNoteEdit()) break; state.noteOpen = null; render({ force: true }); window.scrollTo(0, 0); break;
       case 'note-edit': startNoteEdit(btn.dataset.note); break;
@@ -3733,7 +3736,10 @@ function notesHtml() {
     ${notesPaneHtml()}
     <section class="notes-main" aria-label="Meeting notes">
       <div class="notes-top">
-        <input type="search" data-notes-query value="${esc(state.notesQuery)}" placeholder="Search titles, people and note text" aria-label="Search meeting notes">
+        <div class="notes-search">
+          <input type="search" data-notes-query value="${esc(state.notesQuery)}" placeholder="Search titles, people and note text" aria-label="Search meeting notes">
+          <button type="button" class="plain" data-act="notes-import">Import</button>
+        </div>
         ${granolaStatusHtml()}
       </div>
       <div id="notes-list">${body}</div>
@@ -3829,13 +3835,14 @@ function removeNote(id) {
   } });
 }
 
-/** Run the note's text through the Granola import, as if it had been pasted on the Import tab. */
+/** Run the note's text through the Granola import, as if it had been pasted into Import. */
 function noteToTasks(id) {
   const n = noteById(id);
   const t = state.noteText[id];
   if (!n || !t || t.loading || t.error) return;
   const day = n.meetingAt ? new Date(n.meetingAt).toLocaleDateString('en-CA', { timeZone: tz() }) : state.sched.today;
-  state.view = 'import';
+  state.notesImport = true; // shows what was added; Back returns to the note
+  window.scrollTo(0, 0);
   doImport([], { text: shownSummary(t), meetingTitle: n.title, meetingDate: day }); // your edits, if you made any
 }
 
@@ -3978,6 +3985,7 @@ function granolaConnect() {
   if (host.available) { host.granolaConnect(); return; }
   if (state.view !== 'notes') switchView('notes');
   state.noteOpen = null;
+  state.notesImport = false; // the sign-in shows above the notes list
   if (state.granola.connected) { state.granola.manage = !state.granola.manage; render(); return; }
   startWebGranolaSignIn();
 }
@@ -4410,7 +4418,7 @@ async function main() {
   for (const b of document.querySelectorAll('.tabs button')) {
     b.addEventListener('click', () => {
       if (state.noteEdit && !leaveNoteEdit()) return; // unsaved edits: stay
-      if (b.dataset.view === 'notes' && state.view === 'notes') state.noteOpen = null; // Notes again: back to the list
+      if (b.dataset.view === 'notes' && state.view === 'notes') { state.noteOpen = null; state.notesImport = false; } // Notes again: back to the list
       switchView(b.dataset.view);
       render();
     });

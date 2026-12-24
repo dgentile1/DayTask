@@ -262,7 +262,7 @@ with sync_playwright() as p:
     pg.click('#settings-form button[type=submit]'); pg.wait_for_timeout(600)
     check(db['user_settings'][0]['settings']['skylightLists'] == ['To Do'], 'Skylight list names saved in settings')
     # --- Import > Pull from Skylight: nothing new now
-    pg.click('.tabs [data-view="import"]'); pg.wait_for_timeout(200)
+    pg.click('.tabs [data-view="notes"]'); pg.click('[data-act="notes-import"]'); pg.wait_for_timeout(200)
     pg.click('[data-act="skylight-pull"]'); pg.wait_for_timeout(800)
     check(pg.evaluate('window.__skylightCalls')[-1]['lists'] == ['To Do'], 'button sends the list names')
     check(len([t for t in db['tasks'] if t['source'] == 'skylight']) == 2, 'second pull adds no duplicates')
@@ -271,7 +271,7 @@ with sync_playwright() as p:
     def sky_rows(title): return [t for t in db['tasks'] if t['title'] == title]
     def task_li(title): return pg.locator('li.task', has_text=title).first
     def pull():
-        pg.click('.tabs [data-view="import"]'); pg.wait_for_timeout(150)
+        pg.click('.tabs [data-view="notes"]'); pg.click('[data-act="notes-import"]'); pg.wait_for_timeout(150)
         pg.click('[data-act="skylight-pull"]'); pg.wait_for_timeout(900)
         pg.click('.tabs [data-view="today"]'); pg.wait_for_timeout(200)
     pg.click('.tabs [data-view="today"]'); pg.wait_for_timeout(200)
@@ -294,7 +294,7 @@ with sync_playwright() as p:
     check(len(sky_rows('Take out trash')) == 1, 'Undo restores the deleted task')
     pull()
     check(len(sky_rows('Take out trash')) == 1, 'a pull after Undo adds no duplicate')
-    pg.click('.tabs [data-view="import"]'); pg.wait_for_timeout(150)
+    pg.click('.tabs [data-view="notes"]'); pg.click('[data-act="notes-import"]'); pg.wait_for_timeout(150)
     # --- a failed pull: red box above the due-soon list on Tasks, closable
     pg.evaluate("window.__functions.skylight = window.__skylightFail(401, { error: 'Skylight rejected the email or password.' })")
     pg.click('[data-act="skylight-pull"]'); pg.wait_for_timeout(800)
@@ -310,7 +310,7 @@ with sync_playwright() as p:
     check(pg.locator('.sky-error').count() == 0, '× closes the red box')
     # --- the next working pull clears it too
     pg.evaluate("window.__functions.skylight = window.__skylightFail(404, { code: 'NOT_FOUND', message: 'Requested function was not found' })")
-    pg.click('.tabs [data-view="import"]'); pg.wait_for_timeout(150)
+    pg.click('.tabs [data-view="notes"]'); pg.click('[data-act="notes-import"]'); pg.wait_for_timeout(150)
     pg.click('[data-act="skylight-pull"]'); pg.wait_for_timeout(600)
     check('Requested function was not found (HTTP 404). Is the function deployed with the name skylight?' in pg.inner_text('#view'), 'Supabase error shown with a hint')
     pg.evaluate("window.__functions.skylight = window.__skylightOk")

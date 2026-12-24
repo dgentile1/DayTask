@@ -117,7 +117,7 @@ It looks for an action-items heading (Action Items, Next Steps, To-dos, Follow-u
 
 ## Skylight integration
 
-The **Import** page has a **Pull from Skylight** button. It adds your unfinished Skylight Calendar chores (the chore chart, called Tasks in newer Skylight apps) to **Home** as **High** priority, plus unfinished items from any Skylight lists you name in Settings > Imports. Pressing it again only adds new ones.
+The **Import** screen (the **Import** button on the Notes tab) has a **Pull from Skylight** button. It adds your unfinished Skylight Calendar chores (the chore chart, called Tasks in newer Skylight apps) to **Home** as **High** priority, plus unfinished items from any Skylight lists you name in Settings > Imports. Pressing it again only adds new ones.
 
 What it pulls:
 - Chores assigned to the chore-chart profiles named in Settings > Imports > "Names that mean you" (Derrick by default).
@@ -177,7 +177,7 @@ Needs Node.js. Run these from the folder with `supabase/` in it. Your project re
    ```
    npx supabase functions deploy skylight
    ```
-5. In DayTask: Settings > Imports, check your name and add any list names, Save. Then Import > **Pull from Skylight**.
+5. In DayTask: Settings > Imports, check your name and add any list names, Save. Then Notes > Import > **Pull from Skylight**.
 
 **Already set up before check-offs went both ways (v1.16.0), chore notes (v1.17.0) or two-way names and notes (v1.18.0)?** Redeploy the function (step 4), or let the GitHub Action below do it. No new secrets or database changes.
 
@@ -369,7 +369,7 @@ All rules live in `web/js/core/schedule.js`:
 13. Give a task three subtasks with no dates, then date the last one: it jumps to the top. Give another the same date. Drag a later-dated one, or an undated one, above the others: it stays there. Check one off: it drops to the bottom; uncheck it and it slots back in by its date.
 14. Drag one task onto the middle of another: the row says "Add as subtask" and a popup asks first. Cancel, then do it again and confirm; check it appears as a subtask with its due date and priority, then use Undo. On the phone, try the same with your finger.
 15. Colours: in Settings pick a very light Work colour and a bright High colour; the header updates as you pick. Leave Settings without saving and it reverts; pick again and Save. The phone switches within a few seconds and High labels are still easy to read. Try Dark, then Reset all colors and Match device.
-16. Copy enhanced notes from a real Granola meeting (desktop and phone), paste into Import. Confirm your items are added with the meeting context, others are offered with Add anyway, and a second paste adds nothing. Note any owner format it missed and add it to `parser.js` with a test.
+16. Copy enhanced notes from a real Granola meeting (desktop and phone), paste into Notes > Import. Confirm your items are added with the meeting context, others are offered with Add anyway, and a second paste adds nothing. Note any owner format it missed and add it to `parser.js` with a test.
 17. Offline: with the app open on the phone, turn on airplane mode. The header says Offline. Add a task, check one off, edit another, then close the app completely and reopen it (still in airplane mode): it opens with those changes and a count of changes saved on the device. Edit something else on the desktop meanwhile. Turn airplane mode off: the count goes to Syncing then disappears, and the desktop shows the phone's changes with its own edit intact.
 
 ## Known limitations and next steps
@@ -378,7 +378,7 @@ All rules live in `web/js/core/schedule.js`:
 - Subtasks are one level deep. Editing the same task's subtasks on two devices at the same moment keeps whichever save lands last.
 - Phone reminders appear only when you open the app. Notifications on a closed phone would need Web Push (a scheduled Supabase function plus a service worker), which is possible on the free tiers but not built yet.
 - If the desktop app stays open for days, it won't notify again until it's reopened (the due labels on tasks still update).
-- Pasting notes on the Import tab only creates tasks; it doesn't save the notes on the Notes tab.
+- Pasting notes into Notes > Import only creates tasks; it doesn't save the notes on the Notes tab.
 - Meeting notes aren't kept on the device: the Notes tab needs a connection.
 - New meeting notes are fetched only while the desktop app is running (a scheduled Supabase function could do it with the PC off).
 - Granola's free plan only shares the last 30 days, so older meetings can't be brought in; from the first sync on, DayTask keeps every note it has saved.

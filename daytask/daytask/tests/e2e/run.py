@@ -578,7 +578,8 @@ with sync_playwright() as p:
 - Marcus: Review firmware build
 - Derrick to renew domain #home
 """
-    desk.click('.tabs [data-view="import"]')
+    desk.click('.tabs [data-view="notes"]')
+    desk.click('[data-act="notes-import"]')
     desk.fill('textarea[data-draft="text"]', notes)
     desk.click('[data-act="import"]'); desk.wait_for_timeout(600)
     result = desk.inner_text('#view')
