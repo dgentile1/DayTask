@@ -14,6 +14,7 @@ import { runGranolaImport } from './integrations/granola/importer.js';
 import { parseMcpMeetings, planGranolaSave, latestGranolaUpdate, shownSummary, editToStore, filterNotes, categoryCounts, groupNotesByDay, attendeesLine, reorderCategories, moveCategory, MAX_CATEGORIES as MAX_NOTE_CATEGORIES, MAX_CATEGORY_LENGTH as MAX_NOTE_CATEGORY_LENGTH } from './integrations/granola/notes.js';
 import { renderMarkdown } from './core/markdown.js';
 import { GranolaMcp, registerClient, startDeviceSignIn, waitForApproval, refreshSignIn, revokeSignIn, runGranolaSync, granolaLoginStore, withGranolaLock } from './integrations/granola/mcp.js';
+import { DAYTASK_CONFIG } from '../config.js';
 import { runSkylightImport, planSkylightSync, syncFingerprintsToCheck, titleFingerprint, noteFingerprint, splitSkylightNote } from './integrations/skylight/importer.js';
 import { createSkylightPusher, skylightChoreRef, tasksDoneInSkylight, tasksReopenedInSkylight, doneFingerprint } from './integrations/skylight/push.js';
 import { parseTrelloCardUrl, trelloCardUrl, fillFromCard, cardDaySeconds, formatHm, claudeTimePrompt, ACTIVE_BOARD, ACTIVE_LISTS } from './integrations/trello/trello.js';
@@ -213,6 +214,7 @@ let userId = null;
 let loadedOnce = false;
 let skylight = null; // check-offs waiting to go to Skylight (see integrations/skylight/push.js)
 const SKYLIGHT_PUSH_KEY = 'daytask.skylightPush.v1';
+const SKYLIGHT_ON = DAYTASK_CONFIG.skylight !== false; // see config.js
 
 async function reload() {
   if (sync.isSending()) { scheduleReload(); return; }
@@ -2191,7 +2193,7 @@ function importHtml() {
     <div><button class="primary" data-act="import" ${state.importBusy ? 'disabled' : ''}>${state.importBusy ? 'Importing…' : 'Import action items'}</button></div>
     ${result}
   </div>
-  ${skylightHtml()}`;
+  ${SKYLIGHT_ON ? skylightHtml() : ''}`;
 }
 
 function skylightHtml() {
@@ -2385,7 +2387,7 @@ function settingsSummary(id, s) {
     const lists = s.categories.length;
     return `${lists ? `${lists} list${lists === 1 ? '' : 's'} of your own` : 'Work, Home and App'} · statuses · reminders ${s.dueSoonDays ? `${s.dueSoonDays} day${s.dueSoonDays === 1 ? '' : 's'} ahead` : 'on the day'}`;
   }
-  if (id === 'imports') return `Granola and Skylight · pull on open ${s.skylightAutoPull ? 'on' : 'off'}`;
+  if (id === 'imports') return SKYLIGHT_ON ? `Granola and Skylight · pull on open ${s.skylightAutoPull ? 'on' : 'off'}` : 'Granola';
   if (id === 'look') return `Colors · ${{ auto: 'match device', light: 'light', dark: 'dark' }[s.theme]} · tabs${host.available ? ' · desktop window' : ''}`;
   return `Sign out · version ${WEB_VERSION}`;
 }
@@ -2466,10 +2468,10 @@ function settingsHtml() {
     imports: `
     <h2>Names</h2>
     <label>Names that mean you (comma separated)<input type="text" name="aliases" value="${esc(s.granolaAliases.join(', '))}"></label>
-    <p class="hint" style="margin:0">Granola adds action items for these names. Skylight pulls chores for the chore-chart profiles with these names.</p>
-    <label>Skylight lists to include (comma separated)<input type="text" name="skylightLists" value="${esc(s.skylightLists.join(', '))}" placeholder="None: chores only"></label>
+    <p class="hint" style="margin:0">Granola adds action items for these names.${SKYLIGHT_ON ? ' Skylight pulls chores for the chore-chart profiles with these names.' : ''}</p>
+    ${SKYLIGHT_ON ? `<label>Skylight lists to include (comma separated)<input type="text" name="skylightLists" value="${esc(s.skylightLists.join(', '))}" placeholder="None: chores only"></label>
     <p class="hint" style="margin:0">Unfinished items on these Skylight lists come in along with your chores. Use the list names exactly as Skylight shows them.</p>
-    <label class="chk"><input type="checkbox" name="skylightAutoPull" ${s.skylightAutoPull ? 'checked' : ''}>Pull from Skylight when the app opens</label>
+    <label class="chk"><input type="checkbox" name="skylightAutoPull" ${s.skylightAutoPull ? 'checked' : ''}>Pull from Skylight when the app opens</label>` : ''}
     <h2>Meeting notes</h2>
     <div class="granola-key-row">
       <span>Meeting notes: <strong>${state.granola.connected ? `Granola connected${state.granola.plan ? ` (${esc(state.granola.plan)} plan)` : ''}` : 'Granola not connected'}</strong></span>
@@ -3344,8 +3346,8 @@ function readSettingsForm(form) {
       workDays: [...form.querySelectorAll('input[name=workDays]:checked')].map((x) => Number(x.value)),
       timezone: f.timezone.value.trim() || null,
       granolaAliases: f.aliases.value.split(',').map((a) => a.trim()).filter(Boolean),
-      skylightLists: f.skylightLists.value.split(','),
-      skylightAutoPull: f.skylightAutoPull.checked,
+      // Not in the form when Skylight is off: the saved values (from ...state.settings) stay.
+      ...(SKYLIGHT_ON && { skylightLists: f.skylightLists.value.split(','), skylightAutoPull: f.skylightAutoPull.checked }),
       dueSoonDays: Number(f.dueSoonDays.value),
       dueBannerStart: f.dueBannerStart.value,
       addPinned: f.addPinned.value,
@@ -4334,7 +4336,7 @@ async function startApp(uid) {
   userId = uid;
   // A different account than the one cached on this device: start clean.
   if (sync.cachedUserId() && sync.cachedUserId() !== uid) { sync.clearDevice(); localStorage.removeItem(SKYLIGHT_PUSH_KEY); }
-  startSkylightPusher();
+  if (SKYLIGHT_ON) startSkylightPusher(); // without it, check-offs and edits aren't sent
   $('#signin').hidden = true;
   $('#app').hidden = false;
   sync.onStatus((st) => {
@@ -4356,7 +4358,7 @@ async function startApp(uid) {
   askAboutExtension();
   loadWebGranolaLogin();
   loadNotes().then(() => requestGranolaSync());
-  if (state.settings.skylightAutoPull) doSkylightPull({ auto: true }); // once per app open, in the background
+  if (SKYLIGHT_ON && state.settings.skylightAutoPull) doSkylightPull({ auto: true }); // once per app open, in the background
   unsubscribe?.();
   unsubscribe = store.subscribe(
     (change) => (change?.table === 'meeting_notes' ? scheduleNotesReload() : scheduleReload()),
