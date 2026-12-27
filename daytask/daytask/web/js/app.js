@@ -631,6 +631,7 @@ document.addEventListener('click', (e) => {
   const input = btn.parentElement.querySelector('input[type=date]');
   btn.hidden = true;
   if (!input?.value) return;
+  input.blur(); // done with the box, so the cleared date shows in the list right away
   input.value = '';
   input.dispatchEvent(new Event('input', { bubbles: true }));
   input.dispatchEvent(new Event('change', { bubbles: true }));
@@ -648,8 +649,37 @@ for (const type of ['input', 'change']) {
   });
 }
 
+// A redraw replaces the date boxes, and the browser closes a date picker whose box is gone, so being
+// in a date box counts as typing. Once a day is picked and the picker has closed, redraws go ahead
+// again. Browsers that can't say whether the picker is open (iPhones, which also report a change
+// while it's still open) wait until you leave the box.
+let datePicker = null; // date box whose picker was opened
+let datePicked = null; // date box whose picker closed with a day picked
+let focusMoving = false; // a box just reported a change while focus was on its way elsewhere
+for (const type of ['click', 'keydown']) {
+  document.addEventListener(type, (e) => {
+    datePicker = datePicked = null;
+    if (!e.target.matches?.('input[type=date]')) return;
+    setTimeout(() => { if (pickerOpen(e.target)) datePicker = e.target; }, 0);
+  }, true);
+}
+document.addEventListener('change', (e) => {
+  if (e.target === datePicker && !pickerOpen(e.target)) datePicked = e.target;
+  // Clicking from one box to another (or typing a date, which goes from month to day by itself)
+  // leaves an instant where no box has the cursor. Redrawing then would replace the box you're going to.
+  if (document.activeElement !== e.target) {
+    focusMoving = true;
+    setTimeout(() => { focusMoving = false; if (renderPending) render(); }, 0);
+  }
+}, true); // before the box's own handler, which saves the date and redraws
+function pickerOpen(input) {
+  try { return input.matches(':open'); } catch { return false; } // older browsers don't know :open
+}
+
 function isTyping() {
+  if (focusMoving) return true;
   const a = document.activeElement;
+  if (a?.type === 'date' && a.closest('#view, #band')) return a !== datePicked;
   return !!(a && a.closest('#view, #band') && (a.tagName === 'TEXTAREA' ||
     (a.tagName === 'INPUT' && ['text', 'search', 'email', 'number', 'time', 'tel', 'url', ''].includes(a.type))));
 }

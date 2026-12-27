@@ -407,6 +407,7 @@ with sync_playwright() as p:
     def editor_names(): return rt().locator('li.sub-edit [data-sub-title]').evaluate_all('els => els.map(e => e.value)')
     def set_sub_date(name, date):
         rt().locator('li.sub-edit', has=desk.locator(f'input[value="{name}"]')).locator('[data-sub-due]').fill(date)
+        desk.evaluate('document.activeElement.blur()')  # leave the box: the list redraws
         desk.wait_for_timeout(450)
     def drag_sub(src_name, dst_name):
         src = rt().locator('li.sub-edit', has=desk.locator(f'input[value="{src_name}"]')).locator('.sub-drag')
@@ -488,7 +489,7 @@ with sync_playwright() as p:
 
     # Editing: clear a due date, set an overdue one.
     phone.locator('li.task', has_text='Order relay').locator('[data-act="expand"]').click()
-    phone.fill('li.task.ctx-work input[data-field="dueDate"]', '2026-10-30'); phone.wait_for_timeout(400)
+    phone.fill('li.task.ctx-work input[data-field="dueDate"]', '2026-10-30'); phone.evaluate('document.activeElement.blur()'); phone.wait_for_timeout(400)
     check('Overdue by 3 days' in badge(phone, 'Order relay'), f'overdue badge: {badge(phone, "Order relay")!r}')
 
     # Colours.
@@ -620,6 +621,7 @@ with sync_playwright() as p:
     # Clearing the start date in the editor puts it on the list now.
     desk.locator('li.task', has_text='Order furnace filters').locator('[data-act="expand"]').click()
     desk.locator('li.task', has_text='Order furnace filters').locator('input[data-field="startDate"]').fill('')
+    desk.evaluate('document.activeElement.blur()')  # leave the box: the list redraws
     desk.wait_for_timeout(400)
     check(row('Order furnace filters')['start_date'] is None and 'Order furnace filters' not in titles(desk, 'cal-home'),
           'clearing Starts saves no start date (it leaves Thursday and goes on today)')
@@ -745,7 +747,7 @@ with sync_playwright() as p:
 
     # Changing the due date ends it.
     tue.locator('li.task', has_text='Submit timesheet').locator('[data-act="expand"]').click()
-    tue.locator('li.task', has_text='Submit timesheet').locator('input[data-field="dueDate"]').fill('2026-11-06'); tue.wait_for_timeout(500)
+    tue.locator('li.task', has_text='Submit timesheet').locator('input[data-field="dueDate"]').fill('2026-11-06'); tue.evaluate('document.activeElement.blur()'); tue.wait_for_timeout(500)
     check(not chip(tue, 'Submit timesheet') and titles(tue, 'work').index('Submit timesheet') > 0
           and row('Submit timesheet')['due_date'] == '2026-11-06', f're-dated: back in its normal place: {titles(tue, "work")}')
     # Checking it off ends it.
