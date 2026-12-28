@@ -303,7 +303,7 @@ Pick one:
 
 Note the resulting `https://` URL.
 
-**Staging: a separate copy for trying changes out.** Cloudflare Pages gives every branch other than `main` its own address, so the `staging` branch is at `https://staging.<your-project>.pages.dev`. An address starting with `staging.` uses the `STAGING` project in `web/config.js` and never the real one: if that isn't filled in, it says setup is needed rather than using your real tasks. It has a yellow striped bar across the top. The address decides, not the branch, so `config.js` is the same on both and merging is safe. Other branches' addresses use the real database.
+**Staging: a separate copy for trying changes out.** Cloudflare Pages gives every branch other than `main` its own address, so the `staging` branch is at `https://staging.<your-project>.pages.dev`. An address starting with `staging.` uses the `STAGING` project in `web/config.js` and never the real one: if that isn't filled in, it says setup is needed rather than using your real tasks. It has a yellow striped bar across the top, with **Go to live**. From live, **Settings, Account, Go to staging** opens it. Both work in the desktop app too, which always starts on live. The two addresses are `site` and `otherSite` in `web/config.js`; any other address, like another branch's, shows no switch. The address decides, not the branch, so `config.js` is the same on both and merging is safe. Other branches' addresses use the real database.
 
 To set it up once:
 1. In Supabase, create a second project (`daytask-staging`) and do steps 2 to 5 of section 1 in it. The free plan allows two active projects. One that isn't used for about a week pauses; unpause it from its dashboard.
@@ -316,7 +316,7 @@ To use it:
 2. If the change has a new file in `supabase/migrations/`, run it in the staging project first, and in the real project before the next step.
 3. When it's good, merge `staging` into `main` and push: the real app updates.
 
-Staging starts empty, and nothing copies between the two. Skylight, Trello and Granola work the same as in the real app, **on your real accounts**: checking off, renaming or editing the note of a Skylight chore on staging changes it in Skylight, and the real app picks that up on its next pull. To test that safely, use a chore made for testing. Trello and Granola are only read. The desktop app always opens the address in `desktop.json`, so test in a browser.
+Staging starts empty, and nothing copies between the two. Skylight, Trello and Granola work the same as in the real app, **on your real accounts**: checking off, renaming or editing the note of a Skylight chore on staging changes it in Skylight, and the real app picks that up on its next pull. To test that safely, use a chore made for testing. Trello and Granola are only read.
 
 ### 5. Phone
 Open the URL in Safari (iPhone) or Chrome (Android), sign in, then Share, Add to Home Screen (or the browser menu's Install app).

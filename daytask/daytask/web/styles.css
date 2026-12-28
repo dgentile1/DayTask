@@ -628,9 +628,11 @@ li.sub .timer-btn { align-self: flex-start; }
 .topbar { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 30; }
 /* Only on the staging copy (config.js) */
 .staging-bar {
-  padding: 4px 14px; text-align: center; font-size: .85rem; font-weight: 700; color: #111111;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 12px;
+  padding: 4px 14px; font-size: .85rem; font-weight: 700; color: #111111;
   background: repeating-linear-gradient(-45deg, #FFD54A 0 12px, #FFE48A 12px 24px);
 }
+.staging-bar a { padding: 1px 10px; border-radius: var(--radius); background: #111111; color: #FFFFFF; text-decoration: none; white-space: nowrap; }
 .topbar .tabs { box-shadow: 0 1px 0 var(--line); }
 /* Phones that draw under the status bar: fill that strip with the header colour */
 body::before {

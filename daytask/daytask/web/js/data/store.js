@@ -36,6 +36,8 @@ function check({ data, error }) {
 
 /** The staging copy (config.js): its own database, for trying changes out. */
 export const isStaging = !!DAYTASK_CONFIG.staging;
+/** The other copy's address, to switch between live and staging. Null on any other address, like another branch's. */
+export const otherSite = DAYTASK_CONFIG.site === globalThis.location?.origin ? DAYTASK_CONFIG.otherSite : null;
 
 export const isConfigured = () =>
   !!DAYTASK_CONFIG.supabaseUrl && !DAYTASK_CONFIG.supabaseUrl.includes('YOUR-PROJECT');

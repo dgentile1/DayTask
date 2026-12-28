@@ -2572,6 +2572,11 @@ function settingsHtml() {
       ${host.available ? `<dt>Desktop app</dt><dd>${esc(state.shellVersion || 'older than 1.1.0')}</dd>` : ''}
       <dt>Loaded from</dt><dd>${esc(location.host)}</dd>
     </dl>
+    ${store.otherSite ? `<h2>Live and staging</h2>
+    <p class="hint" style="margin:0">${store.isStaging
+      ? 'You\'re on staging, the copy for trying changes out. Your real tasks are on live.'
+      : 'Staging is a separate copy for trying changes out, with its own tasks and sign-in. Skylight is the same one, so changes to chores there are real.'}</p>
+    <div><a class="plain" href="${esc(store.otherSite)}">${store.isStaging ? 'Go to live' : 'Go to staging'}</a></div>` : ''}
 `,
   };
   const dialog = (g) => `
@@ -4436,7 +4441,8 @@ function showSignIn(message) {
 /** Staging looks different everywhere, so it's never mistaken for the real app. */
 function markStaging() {
   document.title = 'DayTask (staging)';
-  const bar = '<div class="staging-bar">Staging: test tasks. Skylight changes are real.</div>';
+  const bar = `<div class="staging-bar"><span>Staging. Skylight changes are real.</span>${
+    store.otherSite ? `<a href="${esc(store.otherSite)}">Go to live</a>` : ''}</div>`;
   $('#signin-form').insertAdjacentHTML('afterbegin', bar);
   document.querySelector('.topbar').insertAdjacentHTML('afterbegin', bar);
 }

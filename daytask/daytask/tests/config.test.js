@@ -17,6 +17,14 @@ test('only the staging address uses the staging database', () => {
   assert.equal(DAYTASK_CONFIG, live); // no address (as here): the real one
 });
 
+test('live and staging link to each other', () => {
+  const s = configFor('staging.daytask-e5q.pages.dev');
+  assert.equal(live.otherSite, s.site);
+  assert.equal(s.otherSite, live.site);
+  assert.equal(configFor(new URL(live.site).hostname), live); // each address gets its own database
+  assert.equal(configFor(new URL(s.site).hostname), s);
+});
+
 test('schema.sql locks down every table and lets the signed-in user reach it', () => {
   const sql = readFileSync(new URL('../supabase/schema.sql', import.meta.url), 'utf8');
   const tables = [...sql.matchAll(/create table if not exists (public\.\w+)/g)].map((m) => m[1]);
