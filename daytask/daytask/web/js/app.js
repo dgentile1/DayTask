@@ -53,6 +53,8 @@ const state = {
   addRepeat: null,      // how the task being added repeats (core/daily.js), or null
   importDraft: { text: '', title: '', date: '' },
   importResult: null,
+  importFrom: null,     // the notes that result came from, for Add anyway
+  granolaWindow: null,  // the window on Notes: 'manual' (paste notes) or 'note' (a note's action items)
   importBusy: false,
   // Meeting notes (Notes tab)
   notes: [],            // every note's details, removed ones included (data/store.js loadNotes)
@@ -108,7 +110,7 @@ function setSubTogglePlace(v) {
 }
 // The tabs along the top: which show, and in what order. Per device. Tasks is always first and
 // Settings always last; the others can be hidden or moved. A hidden tab's page still opens from
-// links that lead there (a date opens Calendar, a note's Make tasks opens Import); only its tab goes.
+// links that lead there (a date opens Calendar); only its tab goes.
 const TABS_KEY = 'daytask.tabs';
 const OPTIONAL_TABS = ['calendar', 'time', 'notes', 'import'];
 function tabPrefs() {
@@ -217,11 +219,15 @@ let skylight = null; // check-offs waiting to go to Skylight (see integrations/s
 const SKYLIGHT_PUSH_KEY = 'daytask.skylightPush.v1';
 
 async function reload() {
-  if (sync.isSending()) { scheduleReload(); return; }
+  if (loadedOnce && sync.isSending()) { scheduleReload(); return; }
   const seq = sync.writeSeq();
   const today = scheduleState(new Date(), state.settings).today;
   const loaded = await sync.loadAll(today);
-  if (sync.isSending() || seq !== sync.writeSeq()) { scheduleReload(); return; }
+  if (sync.isSending() || seq !== sync.writeSeq()) {
+    scheduleReload();
+    // Opening with changes still to send always lands here. What was loaded includes them, so show it.
+    if (loadedOnce) return;
+  }
   const settings = normalizeSettings(loaded.settings);
   const tasks = loaded.tasks;
   state.entries = loaded.entries || [];
@@ -1107,7 +1113,7 @@ let syncSlow = false;
 let syncSlowTimer = null;
 function trackSyncSpeed(st) {
   if (st.online && st.pending) {
-    if (!syncSlowTimer && !syncSlow) syncSlowTimer = setTimeout(() => { syncSlow = true; syncSlowTimer = null; renderBand(); }, 1200);
+    if (!syncSlowTimer && !syncSlow) syncSlowTimer = setTimeout(() => { syncSlow = true; syncSlowTimer = null; if (state.sched) renderBand(); }, 1200);
   } else {
     clearTimeout(syncSlowTimer); syncSlowTimer = null; syncSlow = false;
   }
@@ -1761,9 +1767,14 @@ function renderView() {
   const view = $('#view');
   if (state.view === 'today') view.innerHTML = todayHtml();
   else if (state.view === 'calendar') view.innerHTML = calendarHtml();
-  else if (state.view === 'import') view.innerHTML = importHtml();
+  else if (state.view === 'import') view.innerHTML = skylightHtml();
   else if (state.view === 'time') view.innerHTML = timeHtml();
-  else if (state.view === 'notes') view.innerHTML = state.noteOpen ? noteDetailHtml() : notesHtml();
+  else if (state.view === 'notes') {
+    const scrolled = $('#granola-dlg .settings-dlg-body')?.scrollTop;
+    view.innerHTML = (state.noteOpen ? noteDetailHtml() : notesHtml()) + granolaWindowHtml();
+    showGranolaWindow();
+    if (scrolled) $('#granola-dlg .settings-dlg-body')?.scrollTo(0, scrolled); // a redraw keeps your place
+  }
   else { view.innerHTML = settingsHtml(); showSettingsDialog(); }
   initSortables(view);
   initSubtaskSortables(view);
@@ -2222,44 +2233,78 @@ const REASONS = {
   done: 'Already checked off in Granola',
 };
 
-function importHtml() {
-  const d = state.importDraft;
+/** What a Granola import did: added, other people's items, and skipped ones. */
+function importResultHtml() {
   const r = state.importResult;
-  let result = '';
-  if (r) {
-    const addable = r.skipped.filter((s) => s.reason === 'other' || s.reason === 'unassigned');
-    const rest = r.skipped.filter((s) => s.reason !== 'other' && s.reason !== 'unassigned');
-    const needsSort = r.added.filter((t) => !t.context).length;
-    result = `
-    <div class="result">
-      <h3>${r.added.length ? `Added ${r.added.length} from “${esc(r.meetingTitle)}”` : `Nothing new for you in “${esc(r.meetingTitle)}”`}</h3>
-      ${!r.foundSection ? '<p class="why">No action items heading found, so only checkbox lines were read.</p>' : ''}
-      ${r.added.length ? `<ul>${r.added.map((t) => `<li>${esc(t.title)}</li>`).join('')}</ul>` : ''}
-      ${needsSort ? `<p class="why">${needsSort} need a work or home choice. They're at the top of Today under Needs sorting.</p>` : ''}
-    </div>
-    ${addable.length ? `<div class="result"><h3>Not assigned to you</h3><ul>${addable.map((s) =>
-      `<li>${esc(s.item.title)} <span class="why">${esc(s.item.owner ? `Owner: ${s.item.owner}` : REASONS[s.reason])}</span>
-       <button class="plain add-anyway" data-act="force-import" data-fp="${esc(s.item.fingerprint)}">Add anyway</button></li>`).join('')}</ul></div>` : ''}
-    ${rest.length ? `<div class="result"><h3>Skipped</h3><ul>${rest.map((s) =>
-      `<li>${esc(s.item.title)} <span class="why">${esc(REASONS[s.reason])}</span></li>`).join('')}</ul></div>` : ''}`;
-  }
+  if (!r) return '';
+  const addable = r.skipped.filter((s) => s.reason === 'other' || s.reason === 'unassigned');
+  const rest = r.skipped.filter((s) => s.reason !== 'other' && s.reason !== 'unassigned');
+  const needsSort = r.added.filter((t) => !t.context).length;
   return `
-  <div class="panel">
-    <h2>Granola import <span class="badge">Manual</span></h2>
-    <ol class="steps">
-      <li>Open the meeting in Granola once the enhanced notes are ready.</li>
-      <li>Copy all of the notes (desktop or phone) and paste them below.</li>
-      <li>Items assigned to ${esc(state.settings.granolaAliases.join(' or '))} are added straight away. Re-pasting the same notes won't duplicate them.</li>
-    </ol>
-    <label>Notes<textarea data-draft="text" rows="10" placeholder="Paste Granola notes here">${esc(d.text)}</textarea></label>
-    <div class="two">
-      <label>Meeting title (optional)<input type="text" data-draft="title" value="${esc(d.title)}" placeholder="Read from the notes"></label>
-      <label>Meeting date<input type="date" data-draft="date" value="${esc(d.date || state.sched.today)}"></label>
-    </div>
-    <div><button class="primary" data-act="import" ${state.importBusy ? 'disabled' : ''}>${state.importBusy ? 'Importing…' : 'Import action items'}</button></div>
-    ${result}
+  <div class="result">
+    <h3>${r.added.length ? `Added ${r.added.length} from “${esc(r.meetingTitle)}”` : `Nothing new for you in “${esc(r.meetingTitle)}”`}</h3>
+    ${!r.foundSection ? '<p class="why">No action items heading found, so only checkbox lines were read.</p>' : ''}
+    ${r.added.length ? `<ul>${r.added.map((t) => `<li>${esc(t.title)}</li>`).join('')}</ul>` : ''}
+    ${needsSort ? `<p class="why">${needsSort} need a work or home choice. They're at the top of Tasks under Needs sorting.</p>` : ''}
   </div>
-  ${skylightHtml()}`;
+  ${addable.length ? `<div class="result"><h3>Not assigned to you</h3><ul>${addable.map((s) =>
+    `<li>${esc(s.item.title)} <span class="why">${esc(s.item.owner ? `Owner: ${s.item.owner}` : REASONS[s.reason])}</span>
+     <button class="plain add-anyway" data-act="force-import" data-fp="${esc(s.item.fingerprint)}">Add anyway</button></li>`).join('')}</ul></div>` : ''}
+  ${rest.length ? `<div class="result"><h3>Skipped</h3><ul>${rest.map((s) =>
+    `<li>${esc(s.item.title)} <span class="why">${esc(REASONS[s.reason])}</span></li>`).join('')}</ul></div>` : ''}`;
+}
+
+/**
+ * Notes > Manual: paste notes in place of a sync. A note's Add my action items to Tasks shows its result
+ * here too, without the paste boxes.
+ */
+function granolaWindowHtml() {
+  if (!state.granolaWindow) return '';
+  const d = state.importDraft;
+  const fromNote = state.granolaWindow === 'note';
+  const body = fromNote ? (state.importResult ? '' : '<p class="hint" role="status" style="margin:0">Looking for your action items…</p>') : `
+        <ol class="steps">
+          <li>Open the meeting in Granola once the enhanced notes are ready.</li>
+          <li>Copy all of the notes (desktop or phone) and paste them below.</li>
+          <li>Items assigned to ${esc(state.settings.granolaAliases.join(' or '))} are added to your tasks straight away. Re-pasting the same notes won't duplicate them.</li>
+        </ol>
+        <label>Notes<textarea data-draft="text" rows="8" placeholder="Paste Granola notes here">${esc(d.text)}</textarea></label>
+        <div class="two">
+          <label>Meeting title (optional)<input type="text" data-draft="title" value="${esc(d.title)}" placeholder="Read from the notes"></label>
+          <label>Meeting date<input type="date" data-draft="date" value="${esc(d.date || state.sched.today)}"></label>
+        </div>
+        <p class="hint" style="margin:0">This only adds tasks. The notes themselves aren't saved to this tab.</p>`;
+  return `
+    <dialog class="settings-dlg" id="granola-dlg" aria-labelledby="granola-dlg-title">
+      <div class="settings-dlg-head">
+        <h2 id="granola-dlg-title">${fromNote ? 'Action items' : 'Add Granola notes manually'}</h2>
+        <button type="button" class="link settings-x" data-act="granola-window-close" aria-label="Close" title="Close">×</button>
+      </div>
+      <div class="settings-dlg-body">${body}
+        ${importResultHtml()}
+      </div>
+      <div class="settings-dlg-foot">
+        <button type="button" class="${fromNote ? 'primary' : 'plain'}" data-act="granola-window-close">Close</button>
+        ${fromNote ? '' : `<button type="button" class="primary" data-act="import" ${state.importBusy ? 'disabled' : ''}>${state.importBusy ? 'Importing…' : 'Import action items'}</button>`}
+      </div>
+    </dialog>`;
+}
+function showGranolaWindow() {
+  const dlg = $('#granola-dlg');
+  if (dlg && !dlg.open) dlg.showModal();
+}
+function openGranolaWindow() {
+  state.granolaWindow = 'manual';
+  state.importResult = null;
+  render({ force: true });
+  $('#granola-dlg textarea')?.focus();
+}
+/** Notes you've pasted but not imported yet are kept for next time. */
+function closeGranolaWindow() {
+  if (state.importResult && state.granolaWindow === 'manual') state.importDraft = { text: '', title: '', date: '' };
+  state.granolaWindow = null;
+  state.importResult = null;
+  render({ force: true });
 }
 
 function skylightHtml() {
@@ -3114,6 +3159,8 @@ function wireView() {
         showTask(btn.dataset.id); // unfolds the list it's in
         break;
       case 'import': doImport([]); break;
+      case 'granola-manual': openGranolaWindow(); break;
+      case 'granola-window-close': closeGranolaWindow(); break;
       case 'note-open': openNote(btn.dataset.note); break;
       case 'note-back': if (!leaveNoteEdit()) break; state.noteOpen = null; render({ force: true }); window.scrollTo(0, 0); break;
       case 'note-edit': startNoteEdit(btn.dataset.note); break;
@@ -3286,7 +3333,7 @@ function wireView() {
   view.addEventListener('cancel', (e) => {
     if (!e.target.classList?.contains('settings-dlg')) return;
     e.preventDefault();
-    cancelSettingsDialog();
+    if (e.target.id === 'granola-dlg') closeGranolaWindow(); else cancelSettingsDialog();
   }, true);
 
   view.addEventListener('submit', (e) => {
@@ -3635,6 +3682,7 @@ function granolaManageHtml() {
 
 function granolaStatusHtml() {
   const g = state.granola;
+  const manual = '<button type="button" class="plain" data-act="granola-manual" title="Paste notes copied from Granola">Manual</button>';
   if (!host.available && g.signIn) return granolaSignInHtml();
   if (!g.connected) {
     const why = g.error ? `${g.error.charAt(0).toUpperCase()}${g.error.slice(1)}${/[.!?]$/.test(g.error) ? '' : '.'}` : '';
@@ -3643,7 +3691,7 @@ function granolaStatusHtml() {
       <p>${host.available
     ? "Connect Granola to pull your enhanced notes in automatically. You approve DayTask once in your browser; it works with every Granola plan."
     : "Connect Granola to pull your enhanced notes in on this device. You approve DayTask once in Granola's page; it works with every Granola plan. (Notes the desktop app already pulled in show here either way.)"}</p>
-      <div><button type="button" class="primary" data-act="granola-connect">Connect Granola</button></div>
+      <div class="granola-signin-actions"><button type="button" class="primary" data-act="granola-connect">Connect Granola</button>${manual}</div>
     </div>`;
   }
   if (!host.available && g.manage) return granolaManageHtml();
@@ -3658,6 +3706,7 @@ function granolaStatusHtml() {
     <span>${esc(line)}</span>
     <span class="granola-tools">
       <button type="button" class="plain" data-act="granola-sync" ${g.syncing ? 'disabled' : ''}>Sync now</button>
+      ${manual}
       <button type="button" class="link" data-act="granola-connect">Granola account</button>
     </span>
   </div>`;
@@ -3870,13 +3919,14 @@ function removeNote(id) {
   } });
 }
 
-/** Run the note's text through the Granola import, as if it had been pasted on the Import tab. */
+/** Run the note's text through the Granola import, as if it had been pasted in Manual. The result shows in the same window. */
 function noteToTasks(id) {
   const n = noteById(id);
   const t = state.noteText[id];
   if (!n || !t || t.loading || t.error) return;
   const day = n.meetingAt ? new Date(n.meetingAt).toLocaleDateString('en-CA', { timeZone: tz() }) : state.sched.today;
-  state.view = 'import';
+  state.granolaWindow = 'note';
+  state.importResult = null;
   doImport([], { text: shownSummary(t), meetingTitle: n.title, meetingDate: day }); // your edits, if you made any
 }
 
@@ -4166,7 +4216,7 @@ async function finishGranolaSync(m) {
 
 // ---------------------------------------------------------------- Granola import
 async function doImport(force, payload = null) {
-  const input = payload || {
+  const input = force.length ? state.importFrom : payload || {
     text: state.importDraft.text,
     meetingTitle: state.importDraft.title,
     meetingDate: state.importDraft.date || state.sched.today,
@@ -4190,11 +4240,13 @@ async function doImport(force, payload = null) {
       prev.skipped = prev.skipped.filter((s) => !force.includes(s.item.fingerprint));
     } else {
       state.importResult = result;
+      state.importFrom = input;
     }
-    if (payload) toast(`Granola: added ${result.added.length} item${result.added.length === 1 ? '' : 's'}`);
   });
   state.importBusy = false;
+  if (state.granolaWindow === 'note' && !state.importResult) state.granolaWindow = null; // it failed, and a message says why
   render();
+  if (!force.length) $('#granola-dlg .result')?.scrollIntoView({ block: 'nearest' });
 }
 
 // ---------------------------------------------------------------- Trello

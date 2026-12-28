@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from settings_popups import settings_aware  # Settings fields live in popups
 
 WEB = os.path.join(HERE, '..', '..', 'web')
-db = {'tasks': [], 'user_settings': [], 'import_log': [], 'time_entries': []}
+db = {'tasks': [], 'user_settings': [], 'import_log': [], 'time_entries': [], 'meeting_notes': []}
 pages = []
 
 def matches(row, f):
@@ -579,7 +579,10 @@ with sync_playwright() as p:
 - Marcus: Review firmware build
 - Derrick to renew domain #home
 """
-    desk.click('.tabs [data-view="import"]')
+    desk.click('.tabs [data-view="import"]'); desk.wait_for_timeout(200)
+    check('Skylight' in desk.inner_text('#view') and 'Granola' not in desk.inner_text('#view'), 'Import is only for Skylight')
+    desk.click('.tabs [data-view="notes"]'); desk.wait_for_timeout(300)
+    desk.click('[data-act="granola-manual"]'); desk.wait_for_timeout(200)
     desk.fill('textarea[data-draft="text"]', notes)
     desk.click('[data-act="import"]'); desk.wait_for_timeout(600)
     result = desk.inner_text('#view')
@@ -587,6 +590,8 @@ with sync_playwright() as p:
     check('Review firmware build' in result and 'Add anyway' in result, "other person's item offered as Add anyway")
     desk.click('[data-act="import"]'); desk.wait_for_timeout(600)
     check('Nothing new for you' in desk.inner_text('#view'), 're-import does not duplicate')
+    desk.click('.settings-dlg-foot [data-act="granola-window-close"]'); desk.wait_for_timeout(200)
+    check(desk.locator('#granola-dlg').count() == 0, 'Close closes the Manual window')
     check(row('Send revised wiring diagram to Marcus')['due_date'] == '2026-11-04', 'deadline from notes kept')
     check(row('Renew domain')['due_date'] is None and row('Renew domain')['context'] == 'home', 'no deadline in notes => none; #home tag')
     desk.click('.tabs [data-view="today"]'); desk.wait_for_timeout(200)

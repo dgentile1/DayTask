@@ -111,6 +111,10 @@ It needs no secrets. Until it's deployed, Connect Granola on a phone says the si
 
 Code: `desktop/GranolaSync.cs` (sign-in, encrypted login store, MCP client, sync, Granola window), `web/js/integrations/granola/mcp.js` (the same sign-in, MCP client and sync for phones and browsers; tested with a stand-in for Granola), `supabase/functions/granola-auth/` (the sign-in relay; `relay.js` is tested), `web/js/integrations/granola/notes.js` (what to keep, filtering, grouping; pure, tested), `web/js/core/markdown.js` (safe Markdown rendering; tested).
 
+### Adding notes by hand
+
+On the Notes tab, **Manual** (beside **Sync now**, or beside **Connect Granola** when this device isn't connected) opens a window to paste notes copied from Granola. Your action items are added to Tasks and the window lists what was added, skipped, or belongs to someone else. Notes you've pasted but not imported are kept if you close it. A note's **Add my action items to Tasks** shows its result in the same window. The **Import** tab is only for Skylight.
+
 ### How the import reads notes
 
 It looks for an action-items heading (Action Items, Next Steps, To-dos, Follow-ups, with or without `#`) and reads bullets until the next section. Owners are recognised as `Derrick: …`, `Derrick to …`, `… (Derrick)`, `[Derrick] …`, `@Derrick`, a `**Derrick**` label, or a `- Derrick` bullet with items indented under it. Indented sub-bullets become the task's note, along with the meeting title. Checked-off items (`[x]`) are skipped. `by Friday`, `tomorrow`, `by 11/5`, `by Nov 5`, `EOD` and `next week` set the due date. `#work` or `#home` sets the list; otherwise the task lands in **Needs sorting** and asks Work or Home. Items for other people or with no owner are listed with an Add anyway button. Re-pasting the same notes doesn't create duplicates. If there's no action-items heading, only checkbox lines are read. The names that count as you are set in Settings.
@@ -385,7 +389,7 @@ All rules live in `web/js/core/schedule.js`:
 13. Give a task three subtasks with no dates, then date the last one: it jumps to the top. Give another the same date. Drag a later-dated one, or an undated one, above the others: it stays there. Check one off: it drops to the bottom; uncheck it and it slots back in by its date.
 14. Drag one task onto the middle of another: the row says "Add as subtask" and a popup asks first. Cancel, then do it again and confirm; check it appears as a subtask with its due date and priority, then use Undo. On the phone, try the same with your finger.
 15. Colours: in Settings pick a very light Work colour and a bright High colour; the header updates as you pick. Leave Settings without saving and it reverts; pick again and Save. The phone switches within a few seconds and High labels are still easy to read. Try Dark, then Reset all colors and Match device.
-16. Copy enhanced notes from a real Granola meeting (desktop and phone), paste into Import. Confirm your items are added with the meeting context, others are offered with Add anyway, and a second paste adds nothing. Note any owner format it missed and add it to `parser.js` with a test.
+16. Copy enhanced notes from a real Granola meeting (desktop and phone), press **Manual** on the Notes tab and paste them there. Confirm your items are added with the meeting context, others are offered with Add anyway, and a second paste adds nothing. Note any owner format it missed and add it to `parser.js` with a test.
 17. Offline: with the app open on the phone, turn on airplane mode. The header says Offline. Add a task, check one off, edit another, then close the app completely and reopen it (still in airplane mode): it opens with those changes and a count of changes saved on the device. Edit something else on the desktop meanwhile. Turn airplane mode off: the count goes to Syncing then disappears, and the desktop shows the phone's changes with its own edit intact.
 
 ## Known limitations and next steps
@@ -393,7 +397,7 @@ All rules live in `web/js/core/schedule.js`:
 - Subtasks are one level deep. Editing the same task's subtasks on two devices at the same moment keeps whichever save lands last.
 - Phone reminders appear only when you open the app. Notifications on a closed phone would need Web Push (a scheduled Supabase function plus a service worker), which is possible on the free tiers but not built yet.
 - If the desktop app stays open for days, it won't notify again until it's reopened (the due labels on tasks still update).
-- Pasting notes on the Import tab only creates tasks; it doesn't save the notes on the Notes tab.
+- Pasting notes with **Manual** on the Notes tab only creates tasks; it doesn't save the notes there.
 - Meeting notes aren't kept on the device: the Notes tab needs a connection.
 - New meeting notes are fetched only while the desktop app is running (a scheduled Supabase function could do it with the PC off).
 - Granola's free plan only shares the last 30 days, so older meetings can't be brought in; from the first sync on, DayTask keeps every note it has saved.

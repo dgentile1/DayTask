@@ -21,6 +21,7 @@
         not(c, op, v) { this.p.f.push(['not', c, op, v]); return this; }
         or(e) { this.p.f.push(['or', e]); return this; }
         order() { return this; }
+        range() { return this; }
         limit(n) { this.p.limit = n; return this; }
         single() { this.p.single = true; return this; }
         then(res, rej) { return call(this.p).then(res, rej); }
