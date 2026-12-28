@@ -1440,8 +1440,8 @@ function openMatch(id) {
 function showTask(id) {
   const t = find(id);
   if (!t) return;
-  // Unfold the list (and block) it's in, so it's there to open.
-  for (const k of [rootCtx(t.context), `sub-${t.context}`, t.trelloCard ? 'trello' : null, t.source === 'skylight' ? 'skylight' : null]) {
+  // Unfold the list (and block) it's in, so it's there to open. Trello tasks are always in Work's block.
+  for (const k of t.trelloCard ? ['work', 'trello'] : [rootCtx(t.context), `sub-${t.context}`, t.source === 'skylight' ? 'skylight' : null]) {
     if (k && sectionState.collapsed.has(k)) setSectionCollapsed(k, false);
   }
   state.expandedId = id;
@@ -1459,8 +1459,12 @@ function showTask(id) {
   }
   render({ force: true });
   const row = document.querySelector(`#view .task[data-id="${CSS.escape(id)}"]`);
-  if (row) row.scrollIntoView({ block: 'center' });
-  else toast(`Not on the list today: ${t.title}`);
+  if (row) {
+    row.scrollIntoView({ block: 'center' });
+    // Opened, it can be taller than the space under the tabs and Add form: then start at its name.
+    const covered = Math.max(document.querySelector('.topbar').getBoundingClientRect().bottom, $('#add').getBoundingClientRect().bottom);
+    if (row.getBoundingClientRect().top < covered) row.scrollIntoView({ block: 'start' });
+  } else toast(`Not on the list today: ${t.title}`);
 }
 
 function wireAddSearch() {
@@ -3101,8 +3105,7 @@ function wireView() {
       case 'sub-add': addSubtaskFromInput(btn.closest('.task').querySelector('[data-sub-new]')); break;
       case 'toggle-due-banner': dueBannerOpen = !dueBannerOpen; render(); break;
       case 'open-task':
-        state.view = 'today'; state.expandedId = btn.dataset.id; render();
-        document.querySelector(`.task[data-id="${CSS.escape(btn.dataset.id)}"]`)?.scrollIntoView({ block: 'center' });
+        showTask(btn.dataset.id); // unfolds the list it's in
         break;
       case 'import': doImport([]); break;
       case 'note-open': openNote(btn.dataset.note); break;

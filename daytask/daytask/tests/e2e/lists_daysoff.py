@@ -248,6 +248,16 @@ with sync_playwright() as p:
     sweep = pg.locator('li.task', has=pg.locator('.editor, [data-act="collapse"]'))
     check(sweep.count() == 1 and sweep.is_visible() and block.locator('.section-toggle').get_attribute('aria-expanded') == 'true', 'opening a match unfolds its block')
     pg.locator('[data-act="collapse"]').click(); pg.wait_for_timeout(200)
+    # a name in the due-soon box unfolds the list and the block its task is in, and jumps to it
+    next(r for r in db['tasks'] if r['title'] == 'Sweep floor')['due_date'] = '2026-11-02'; state['version'] += 1; pg.wait_for_timeout(700)
+    block.locator('.section-toggle').click(); pg.wait_for_timeout(150)
+    pg.click('[data-section="work"]'); pg.wait_for_timeout(150)
+    check(pg.locator('#view li.task', has_text='Sweep floor').count() == 0, 'Work folded: the task is out of sight')
+    pg.click('#due-list [data-act="open-task"]:has-text("Sweep floor")'); pg.wait_for_timeout(300)
+    check(sweep.count() == 1 and sweep.locator('.title-btn').is_visible() and block.locator('.section-toggle').get_attribute('aria-expanded') == 'true',
+          'pressing its name in the due-soon box unfolds both and opens it')
+    next(r for r in db['tasks'] if r['title'] == 'Sweep floor')['due_date'] = None; state['version'] += 1; pg.wait_for_timeout(700)
+    pg.locator('[data-act="collapse"]').click(); pg.wait_for_timeout(200)
     # above or below Work's own tasks
     order = lambda: pg.eval_on_selector_all('#section-work li.task .t', 'e => e.map(x => x.textContent)')
     check(order() == ['Fix door', 'Sweep floor', 'Plain work task'], f'above the tasks: {order()}')
