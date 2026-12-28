@@ -4242,6 +4242,7 @@ async function doImport(force, payload = null) {
       state.importResult = result;
       state.importFrom = input;
     }
+    if (!state.granolaWindow) toast(`Granola: added ${result.added.length} item${result.added.length === 1 ? '' : 's'}`); // sent by the desktop app
   });
   state.importBusy = false;
   if (state.granolaWindow === 'note' && !state.importResult) state.granolaWindow = null; // it failed, and a message says why
