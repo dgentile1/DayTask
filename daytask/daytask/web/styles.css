@@ -626,6 +626,11 @@ li.sub .timer-btn { align-self: flex-start; }
 
 /* Header and tabs stay pinned at the top while the page scrolls */
 .topbar { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 30; }
+/* Only on the staging copy (config.js) */
+.staging-bar {
+  padding: 4px 14px; text-align: center; font-size: .85rem; font-weight: 700; color: #111111;
+  background: repeating-linear-gradient(-45deg, #FFD54A 0 12px, #FFE48A 12px 24px);
+}
 .topbar .tabs { box-shadow: 0 1px 0 var(--line); }
 /* Phones that draw under the status bar: fill that strip with the header colour */
 body::before {

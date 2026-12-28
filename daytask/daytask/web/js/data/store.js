@@ -34,6 +34,9 @@ function check({ data, error }) {
   return data;
 }
 
+/** The staging copy (config.js): its own database, for trying changes out. */
+export const isStaging = !!DAYTASK_CONFIG.staging;
+
 export const isConfigured = () =>
   !!DAYTASK_CONFIG.supabaseUrl && !DAYTASK_CONFIG.supabaseUrl.includes('YOUR-PROJECT');
 

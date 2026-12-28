@@ -286,7 +286,7 @@ daytask/
 **Upgrading an existing database:** run the files in `supabase/migrations/` you haven't run yet, in order, in the SQL Editor: `002_optional_due_date.sql` (optional due dates), `003_subtasks.sql` (subtasks), `004_start_date.sql` (start dates), `005_daily_tasks.sql` (daily tasks), `006_status.sql` (status), `007_time_tracking.sql` (time tracking: a new table), `008_subtask_timers.sql` (subtask timers), `009_app_list.sql` (App list), `010_lists_and_days_off.sql` (your own lists, days off) `011_skylight_source.sql` (Skylight import), `012_meeting_notes.sql` (meeting notes: a new table), `013_note_edits.sql` (editing meeting notes) and `014_trello_card.sql` (Trello cards). Running the updated `schema.sql` again does the same thing.
 
 ### 2. Configure
-Put both values in `web/config.js`.
+Put both values in `web/config.js`, under `LIVE`.
 
 ### 3. Run locally
 Requires Node 20 or newer.
@@ -302,6 +302,20 @@ Pick one:
 - **GitHub Pages** (public repo on a free account): Pages can only serve the repo root or `/docs`, so rename `web/` to `docs/`, then Settings, Pages, deploy from branch, folder `/docs`. Update the paths in `tests/e2e/run.py` if you rename.
 
 Note the resulting `https://` URL.
+
+**Staging: a separate copy for trying changes out.** Cloudflare Pages gives every branch other than `main` its own address, so the `staging` branch is at `https://staging.<your-project>.pages.dev`. An address starting with `staging.` uses the `STAGING` project in `web/config.js` and never the real one: if that isn't filled in, it says setup is needed rather than using your real tasks. It has a yellow striped bar across the top. The address decides, not the branch, so `config.js` is the same on both and merging is safe. Other branches' addresses use the real database.
+
+To set it up once:
+1. In Supabase, create a second project (`daytask-staging`) and do steps 2 to 5 of section 1 in it. The free plan allows two active projects. One that isn't used for about a week pauses; unpause it from its dashboard.
+2. Put its Project URL and anon (or publishable) key under `STAGING` in `web/config.js`, and push the `staging` branch.
+3. Open the staging address and sign in with the user you made in the staging project.
+
+To use it:
+1. Push a change to `staging` and try it there.
+2. If the change has a new file in `supabase/migrations/`, run it in the staging project first, and in the real project before the next step.
+3. When it's good, merge `staging` into `main` and push: the real app updates.
+
+Staging starts empty, and nothing copies between the two. It doesn't pull from Skylight on its own, and Skylight and Trello don't work there, because their functions aren't deployed to the staging project. Leave them out: they'd change your real Skylight and Trello. The desktop app always opens the address in `desktop.json`, so test in a browser.
 
 ### 5. Phone
 Open the URL in Safari (iPhone) or Chrome (Android), sign in, then Share, Add to Home Screen (or the browser menu's Install app).

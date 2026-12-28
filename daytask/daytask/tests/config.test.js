@@ -1,0 +1,23 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { configFor, DAYTASK_CONFIG } from '../web/config.js';
+
+const live = configFor('daytask-e5q.pages.dev');
+
+test('only the staging address uses the staging database', () => {
+  assert.ok(!live.staging);
+  const s = configFor('staging.daytask-e5q.pages.dev');
+  assert.equal(s.staging, true);
+  assert.notEqual(s.supabaseUrl, live.supabaseUrl);
+  assert.notEqual(s.supabaseAnonKey, live.supabaseAnonKey);
+  for (const host of ['localhost', 'used-by-nathanp.daytask-e5q.pages.dev', 'notstaging.example.com', '', undefined]) {
+    assert.equal(configFor(host), live, `${host} is not staging`);
+  }
+  assert.equal(DAYTASK_CONFIG, live); // no address (as here): the real one
+});
+
+test('the real project comes first in config.js, where the Skylight deploy looks for it', () => {
+  const src = readFileSync(new URL('../web/config.js', import.meta.url), 'utf8');
+  assert.equal(src.match(/https:\/\/[a-z0-9]+\.supabase\.co/)[0], live.supabaseUrl);
+});

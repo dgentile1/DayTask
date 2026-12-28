@@ -4392,7 +4392,7 @@ async function startApp(uid) {
   askAboutExtension();
   loadWebGranolaLogin();
   loadNotes().then(() => requestGranolaSync());
-  if (state.settings.skylightAutoPull) doSkylightPull({ auto: true }); // once per app open, in the background
+  if (state.settings.skylightAutoPull && !store.isStaging) doSkylightPull({ auto: true }); // once per app open, in the background
   unsubscribe?.();
   unsubscribe = store.subscribe(
     (change) => (change?.table === 'meeting_notes' ? scheduleNotesReload() : scheduleReload()),
@@ -4433,8 +4433,17 @@ function showSignIn(message) {
   if (message) $('#signin-msg').textContent = message;
 }
 
+/** Staging looks different everywhere, so it's never mistaken for the real app. */
+function markStaging() {
+  document.title = 'DayTask (staging)';
+  const bar = '<div class="staging-bar">Staging: test data, not your real tasks</div>';
+  $('#signin-form').insertAdjacentHTML('afterbegin', bar);
+  document.querySelector('.topbar').insertAdjacentHTML('afterbegin', bar);
+}
+
 async function main() {
   applyCachedTheme();
+  if (store.isStaging) markStaging();
   onThemeChange(() => { if (state.sched && !$('#app').hidden) renderBand(); });
   wireAddForm();
   wireAddSearch();
@@ -4470,8 +4479,9 @@ async function main() {
   });
 
   if (!store.isConfigured()) {
-    showSignIn('Setup needed: add your Supabase URL and anon key to web/config.js.');
-    $('#signin-form').hidden = false;
+    showSignIn(store.isStaging ? 'Setup needed: the staging database isn\'t connected yet. Add its Supabase URL and anon key to STAGING in web/config.js.'
+      : 'Setup needed: add your Supabase URL and anon key to web/config.js.');
+    for (const el of $('#signin-form').querySelectorAll('label, button')) el.hidden = true; // nothing to sign in to yet
     return;
   }
   $('#signin-form').addEventListener('submit', async (e) => {
