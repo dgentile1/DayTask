@@ -10,6 +10,7 @@ TYPES = {'js': 'text/javascript', 'css': 'text/css', 'html': 'text/html', 'svg':
 task = {'id': 'a', 'title': 'Order relay', 'note': '', 'priority': 'normal', 'context': 'work', 'completed_at': None,
         'completed_on': None, 'source': 'manual', 'source_ref': None, 'created_at': '2026-11-02T14:00:00Z', 'subtasks': [],
         'start_date': None, 'repeat': None, 'status': None, 'updated_at': 'now', 'due_date': '2026-11-20', 'sort_key': 1000}
+added = []
 version = 0
 failed = False
 
@@ -23,7 +24,10 @@ def handle(raw):
     p = json.loads(raw)
     if p.get('t') == '__version': return json.dumps(version)
     if p['t'] == 'tasks' and p['action'] == 'update': task.update(p['payload']); version += 1
-    return json.dumps({'data': [task] if p['t'] == 'tasks' and p['action'] == 'select' else [], 'error': None})
+    if p['t'] == 'tasks' and p['action'] == 'insert':
+        added.append({**task, 'repeat': None, 'start_date': None, 'due_date': None, **p['payload']}); version += 1
+        return json.dumps({'data': added[-1], 'error': None})
+    return json.dumps({'data': [task, *added] if p['t'] == 'tasks' and p['action'] == 'select' else [], 'error': None})
 
 def route(r):
     path = r.request.url.split('http://app.test/')[1].split('?')[0] or 'index.html'
@@ -89,6 +93,29 @@ with sync_playwright() as p:
     pg.keyboard.press('ArrowDown'); pg.keyboard.press('Enter'); pg.wait_for_timeout(700)
     check(bool(task['repeat']) and pg.locator('[data-field=dueDate]').count() == 0,
           f'a picked repeat is saved and shown right away: {task["repeat"]}')
+
+    # The add form's Starts, on Tasks and on the Calendar.
+    start = '#add input[name=start]'
+    def add(title):
+        pg.fill('#add input[name=title]', title); pg.press('#add input[name=title]', 'Enter'); pg.wait_for_timeout(700)
+        return next(t for t in added if t['title'] == title)
+    check(pg.locator(start).is_visible() and pg.input_value(start) == '', 'Tasks: the add form has Starts, blank')
+    open_picker(start); change_elsewhere()
+    check(is_open(start), 'its picker stays open too')
+    pg.keyboard.press('Escape')
+    pg.fill(start, '2026-11-05'); pg.fill('#add input[name=due]', '2026-11-12')
+    t = add('Order filters')
+    check((t['start_date'], t['due_date']) == ('2026-11-05', '2026-11-12') and 'Order filters' not in pg.inner_text('#view ul.tasks')
+          and '1 task starts later' in pg.inner_text('.starts-later'), f'saved, and off the list until then: {t["start_date"]}, {t["due_date"]}')
+    check(pg.input_value(start) == '' and add('Call vendor')['start_date'] is None and 'Call vendor' in pg.inner_text('#view'),
+          'Starts clears, so the next task goes on the list now')
+    pg.fill(start, '2026-11-20')
+    pg.click('.tabs [data-view=calendar]')
+    check(pg.input_value(start) == '', 'a day picked on Tasks is not carried to the Calendar')
+    pg.click('[data-date="2026-11-09"]')
+    check(add('Draft plan')['start_date'] == '2026-11-09' and pg.input_value(start) == '2026-11-09', 'Calendar: still fills in the selected day and keeps it')
+    pg.click('.tabs [data-view=today]')
+    check(pg.input_value(start) == '', 'nor from the Calendar to Tasks')
     check(not errors, f'no page errors {errors}')
     browser.close()
 sys.exit(1 if failed else 0)

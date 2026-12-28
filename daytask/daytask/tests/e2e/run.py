@@ -614,8 +614,8 @@ with sync_playwright() as p:
     check('Order furnace filters' not in titles(desk, 'cal-home'), 'not on today before they start')
     desk.click('.tabs [data-view="today"]'); desk.wait_for_timeout(200)
     check('Order furnace filters' not in titles(desk, 'home') and 'Draft Q1 plan' not in titles(desk, 'work'), 'not on the Tasks list yet')
-    check('2 tasks start later' in desk.inner_text('.starts-later') and not desk.locator('#add .start-pick').is_visible(),
-          'Tasks page notes them; Starts field only on the Calendar tab')
+    check('2 tasks start later' in desk.inner_text('.starts-later') and desk.input_value('#add input[name=start]') == '',
+          'Tasks page notes them; the day picked on the Calendar does not fill Starts here')
     desk.click('[data-act="go-calendar"]'); desk.wait_for_timeout(200)
     check(desk.locator('[data-date="2026-11-05"][aria-pressed="true"]').count() == 1, '"See Calendar" jumps to their start day')
     # Clearing the start date in the editor puts it on the list now.

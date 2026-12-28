@@ -1143,7 +1143,7 @@ function renderAddForm() {
   form.querySelector('.due-pick').hidden = !!state.addDaily; // daily tasks have no due or start date
   form.elements.due.min = state.sched.today;
   form.elements.start.min = addDays(state.sched.today, 1);
-  form.querySelector('.start-pick').hidden = state.view !== 'calendar' || !!state.addDaily;
+  form.querySelector('.start-pick').hidden = !!state.addDaily;
 }
 
 // Add a task stays under the tabs while the list scrolls (Settings, Tasks). 'compact': once its own
@@ -1224,8 +1224,8 @@ function wireAddForm() {
       note: form.elements.note.value.trim(),
       dueDate: state.addDaily && !cardRef ? null : form.elements.due.value || null,
       repeat: state.addDaily ? defaultRepeat(rootCtx(state.addCtx)) : null, // (a card link: none, set below)
-      // Starts: only on the Calendar tab, only for a future day (today or earlier = on the list now).
-      startDate: (!state.addDaily || cardRef) && state.view === 'calendar' && form.elements.start.value > state.sched.today ? form.elements.start.value : null,
+      // Starts: only for a future day (today or earlier = on the list now).
+      startDate: (!state.addDaily || cardRef) && form.elements.start.value > state.sched.today ? form.elements.start.value : null,
       priority: state.addPrio,
       context: state.addCtx,
     };
@@ -1235,7 +1235,11 @@ function wireAddForm() {
     form.elements.status.value = '';
     state.addStatus = false;
     form.elements.note.value = '';
-    form.elements.due.value = ''; // Starts stays on the selected day so several tasks can go there
+    form.elements.due.value = '';
+    // On the Calendar, Starts stays on the selected day so several tasks can go there. On Tasks it
+    // clears, so the next task doesn't stay off your list by accident.
+    if (state.view !== 'calendar') form.elements.start.value = '';
+    syncDateClears(form);
     form.elements.note.hidden = true;
     form.querySelector('[data-toggle-note]').textContent = 'Add note';
     state.addPrio = 'normal';
@@ -4309,13 +4313,15 @@ async function startApp(uid) {
 
 /** Go to a tab (the caller renders). Leaving Settings without saving discards its edits and color preview. */
 function switchView(view) {
+  const from = state.view;
   state.view = view;
   state.expandedId = null;
   if (settingsDirty) applyTheme(state.settings);
   settingsGroup = null;
   settingsDirty = false;
-  if (view === 'today') $('#add').elements.start.value = '';
-  if (view === 'calendar' && state.cal.selected) $('#add').elements.start.value = state.cal.selected > state.sched.today ? state.cal.selected : '';
+  // Starts follows the selected day on the Calendar; a day filled in there doesn't come along to Tasks.
+  if (from === 'calendar' && view !== 'calendar') $('#add').elements.start.value = '';
+  if (view === 'calendar') $('#add').elements.start.value = state.cal.selected > state.sched.today ? state.cal.selected : '';
 }
 
 function showSignIn(message) {
