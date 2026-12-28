@@ -258,7 +258,7 @@ with sync_playwright() as p:
     check(order() == ['Plain work task', 'Fix door', 'Sweep floor'], f'below the tasks once saved: {order()}')
     pg.screenshot(path=os.path.join(HERE, 'list-below.png'), full_page=True)
     # a Daily task in it joins Work's Daily section, named
-    pg.click(f'#add [data-ctx="{garage_id}"]'); pg.click('#add [data-daily]')
+    pg.click(f'#add [data-ctx="{garage_id}"]'); pg.select_option('#add [data-add-repeat]', 'work')
     add('Check heater')
     daily = pg.locator('#section-work .daily-block li.task', has_text='Check heater')
     check(daily.count() == 1 and 'Garage' in daily.locator('.meta').inner_text() and row('Check heater')['repeat']['days'] == 'work', "its Daily task is in Work's Daily, on work days")

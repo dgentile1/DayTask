@@ -20,7 +20,9 @@ import { parseTrelloCardUrl, trelloCardUrl, fillFromCard, cardDaySeconds, format
 import { host } from './host.js';
 import { WEB_VERSION } from './version.js';
 import { applyTheme, applyCachedTheme, activeTheme, onThemeChange } from './theme.js';
-import { isDaily, dailyDoneToday, dailySubtasks, defaultRepeat } from './core/daily.js';
+import {
+  REPEAT_CHOICES, isDaily, isEveryDay, dailyDoneToday, dailyShowsToday, dailySubtasks, describeRepeat, newRepeat, nextRepeatDay, repeatMissedSince,
+} from './core/daily.js';
 import {
   startTimer, stopTimer, applyChanges, runningEntry, runningEntries, dayTotals, taskDaySeconds, setDayTotal, autoStopAt, timeKey, entryKey,
   formatDuration, parseDuration, weekDays,
@@ -47,6 +49,7 @@ const state = {
   cal: { year: 0, month0: 0, selected: null },
   addCtx: null,
   addPrio: 'normal',
+  addRepeat: null,      // how the task being added repeats (core/daily.js), or null
   importDraft: { text: '', title: '', date: '' },
   importResult: null,
   importBusy: false,
@@ -383,7 +386,8 @@ async function setDone(id, done) {
   if (done) await stopTimerIfFor(id);
   if (isDaily(dt)) {
     await patchTask(id, { repeat: { ...dt.repeat, doneOn: done ? state.sched.today : null } });
-    if (done) toast(`Done for today: ${dt.title}`, { label: 'Undo', run: () => guarded(() => setDone(id, false)) });
+    const next = nextRepeatDay(dt.repeat, state.sched.today); // null for Daily ones: back tomorrow
+    if (done) toast(next ? `Done: ${dt.title}. Next on ${formatDay(next)}` : `Done for today: ${dt.title}`, { label: 'Undo', run: () => guarded(() => setDone(id, false)) });
     return;
   }
   const patch = done
@@ -1135,15 +1139,74 @@ function renderAddForm() {
   }
   for (const b of form.querySelectorAll('[data-ctx]')) b.setAttribute('aria-pressed', String(b.dataset.ctx === state.addCtx));
   form.querySelector('[data-prio]').setAttribute('aria-pressed', String(state.addPrio === 'high'));
-  if (!listHasDaily(state.addCtx, cats())) state.addDaily = false; // App (and lists without Daily) don't repeat
-  form.querySelector('[data-daily]').hidden = !listHasDaily(state.addCtx, cats());
-  form.querySelector('[data-daily]').setAttribute('aria-pressed', String(!!state.addDaily));
+  if (!listHasDaily(state.addCtx, cats())) state.addRepeat = null; // App (and lists without Daily) don't repeat
+  renderAddRepeat(form);
   form.querySelector('[data-status-toggle]').setAttribute('aria-pressed', String(!!state.addStatus));
   form.elements.status.hidden = !state.addStatus;
-  form.querySelector('.due-pick').hidden = !!state.addDaily; // daily tasks have no due or start date
+  form.querySelector('.due-pick').hidden = !!state.addRepeat; // repeating tasks have no due or start date
   form.elements.due.min = state.sched.today;
   form.elements.start.min = addDays(state.sched.today, 1);
-  form.querySelector('.start-pick').hidden = !!state.addDaily;
+  form.querySelector('.start-pick').hidden = !!state.addRepeat;
+}
+
+// ---------------------------------------------------------------- how a task repeats
+// The same menu in the add form and a task's editor. Certain weekdays needs the days, and
+// weekly or longer needs the first date, which also sets the weekday or date it keeps to.
+const repeatOptions = (r) => `<option value="">Doesn't repeat</option>${REPEAT_CHOICES.map(([v, label]) =>
+  `<option value="${v}"${r?.days === v ? ' selected' : ''}>${esc(label)}</option>`).join('')}`;
+
+function repeatMoreHtml(r) {
+  if (!r || isEveryDay(r)) return '';
+  if (r.days === 'weekdays') {
+    return `<span class="seg wd-pick" role="group" aria-label="Repeats on">${[0, 1, 2, 3, 4, 5, 6].map((d) => {
+      const name = formatDay(addDays('2026-11-01', d), { weekday: 'long' }); // a Sunday
+      return `<button type="button" data-act="repeat-wd" data-wd="${d}" aria-pressed="${r.on.includes(d)}" aria-label="${esc(name)}" title="${esc(name)}">${esc(name.charAt(0))}</button>`;
+    }).join('')}</span>`;
+  }
+  return `<label class="date-pick">First on <input type="date" data-repeat-from value="${esc(r.from)}" min="${state.sched.today}" aria-label="First day it comes up"></label>`;
+}
+
+/** `r` with a weekday switched on or off. The last one can't be switched off. */
+function toggleRepeatDay(r, wd) {
+  const on = r.on.includes(wd) ? r.on.filter((d) => d !== wd) : [...r.on, wd];
+  return on.length ? newRepeat('weekdays', { today: state.sched.today, on }) : r;
+}
+
+function renderAddRepeat(form) {
+  const r = state.addRepeat;
+  const pick = form.querySelector('[data-add-repeat]');
+  const more = form.querySelector('[data-repeat-more]');
+  if (!pick.options.length) pick.innerHTML = repeatOptions(null);
+  pick.hidden = !listHasDaily(state.addCtx, cats());
+  pick.value = r?.days || '';
+  pick.classList.toggle('on', !!r);
+  more.hidden = !r || isEveryDay(r);
+  // Redrawn only for another kind of repeat, so the date box keeps the cursor while you type in it.
+  if (more.dataset.kind !== (r?.days || '')) {
+    more.dataset.kind = r?.days || '';
+    more.innerHTML = more.hidden ? '' : `${repeatMoreHtml(r)}<span class="repeat-says"></span>`;
+  }
+  if (more.hidden) return;
+  for (const b of more.querySelectorAll('[data-wd]')) b.setAttribute('aria-pressed', String(r.on.includes(Number(b.dataset.wd))));
+  more.querySelector('.repeat-says').textContent = `Repeats ${describeRepeat(r)}`;
+}
+
+/** Say how a task repeats now and, if that takes it off today's list, when it's back. */
+function toastRepeat(t, lead = '') {
+  const next = dailyShowsToday(t, state.sched) ? null : nextRepeatDay(t.repeat, state.sched.today);
+  toast(`${lead}Repeats ${describeRepeat(t.repeat)}${next ? `, next on ${formatDay(next)}` : ''}`,
+    next ? { label: 'Show', run: () => showTask(t.id) } : undefined);
+}
+
+/** Change how an existing task repeats (null: it doesn't). Today's check-off and subtask ticks stay. */
+function setRepeat(id, r) {
+  const t = find(id);
+  if (!t) return;
+  const marks = { doneOn: t.repeat?.doneOn ?? null, subsOn: t.repeat?.subsOn ?? null };
+  guarded(async () => {
+    await patchTask(id, r ? { repeat: { ...r, ...marks }, dueDate: null, startDate: null } : { repeat: null });
+    if (r) toastRepeat(find(id) || t); else toast('No longer repeats');
+  });
 }
 
 // Add a task stays under the tabs while the list scrolls (Settings, Tasks). 'compact': once its own
@@ -1199,7 +1262,8 @@ function wireAddForm() {
     const ctx = e.target.closest('[data-ctx]');
     if (ctx) { state.addCtx = ctx.dataset.ctx; renderAddForm(); }
     if (e.target.closest('[data-prio]')) { state.addPrio = state.addPrio === 'high' ? 'normal' : 'high'; renderAddForm(); }
-    if (e.target.closest('[data-daily]')) { state.addDaily = !state.addDaily; renderAddForm(); }
+    const wd = e.target.closest('[data-wd]');
+    if (wd && state.addRepeat?.on) { state.addRepeat = toggleRepeatDay(state.addRepeat, Number(wd.dataset.wd)); renderAddForm(); }
     if (e.target.closest('[data-status-toggle]')) {
       state.addStatus = !state.addStatus;
       if (!state.addStatus) form.elements.status.value = '';
@@ -1213,6 +1277,19 @@ function wireAddForm() {
       if (!note.hidden) note.focus();
     }
   });
+  form.addEventListener('change', (e) => {
+    const today = state.sched.today;
+    if (e.target.matches('[data-add-repeat]')) {
+      // A later day already in Starts (on the Calendar, the selected day) is the first one.
+      const start = form.elements.start.value > today ? form.elements.start.value : today;
+      state.addRepeat = e.target.value ? newRepeat(e.target.value, { today, from: state.addRepeat?.from || start }) : null;
+      renderAddForm();
+    } else if (e.target.matches('[data-repeat-from]') && state.addRepeat) {
+      if (!e.target.value) e.target.value = today;
+      state.addRepeat = newRepeat(state.addRepeat.days, { today, from: e.target.value });
+      renderAddForm();
+    }
+  });
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     const title = form.elements.title.value.trim();
@@ -1222,10 +1299,10 @@ function wireAddForm() {
       title,
       status: state.addStatus ? cleanStatus(form.elements.status.value) : null,
       note: form.elements.note.value.trim(),
-      dueDate: state.addDaily && !cardRef ? null : form.elements.due.value || null,
-      repeat: state.addDaily ? defaultRepeat(rootCtx(state.addCtx)) : null, // (a card link: none, set below)
+      dueDate: state.addRepeat && !cardRef ? null : form.elements.due.value || null,
+      repeat: state.addRepeat, // (a card link: none, set below)
       // Starts: only for a future day (today or earlier = on the list now).
-      startDate: (!state.addDaily || cardRef) && form.elements.start.value > state.sched.today ? form.elements.start.value : null,
+      startDate: (!state.addRepeat || cardRef) && form.elements.start.value > state.sched.today ? form.elements.start.value : null,
       priority: state.addPrio,
       context: state.addCtx,
     };
@@ -1243,20 +1320,20 @@ function wireAddForm() {
     form.elements.note.hidden = true;
     form.querySelector('[data-toggle-note]').textContent = 'Add note';
     state.addPrio = 'normal';
-    state.addDaily = false;
+    state.addRepeat = null;
     guarded(async () => {
       if (cardRef) {
         const card = await getTrelloCard(cardRef);
         if (!card) { if (!form.elements.title.value) form.elements.title.value = title; return; } // keep the link to try again
         const already = state.tasks.find((x) => x.trelloCard === card.shortLink && !x.completedAt);
         if (already) { state.expandedId = already.id; render(); toast(`Already a task: ${already.title}`); return; }
-        Object.assign(fields, fillFromCard({ note: fields.note }, card)); // always Work, never Daily
+        Object.assign(fields, fillFromCard({ note: fields.note }, card)); // always Work, never repeating
         const t = await addTask(fields);
         toast(`Added to Work from Trello: ${t.title}`);
         return;
       }
       const t = await addTask(fields);
-      if (t.repeat) toast(`Added to Daily (${t.repeat.days === 'work' ? 'work days' : 'every day'})`);
+      if (t.repeat) toastRepeat(t, 'Added. ');
       else if (t.startDate) toast(`Added. On your list from ${formatDay(t.startDate)}${t.dueDate ? `, due ${formatDay(t.dueDate)}` : ''}`);
       else if (t.dueDate) toast(`Added, due ${formatDay(t.dueDate)}`);
     });
@@ -1300,7 +1377,11 @@ function addMatchWhere(t) {
   const bits = [];
   if (t.context && knownCtx(t.context)) bits.push(ctxName(t.context));
   if (t.completedAt) bits.push('Done today');
-  else if (isDaily(t)) bits.push('Daily');
+  else if (isDaily(t)) {
+    const next = dailyShowsToday(t, state.sched) ? null : nextRepeatDay(t.repeat, state.sched.today);
+    bits.push(isEveryDay(t.repeat) ? 'Daily' : `Repeats ${describeRepeat(t.repeat)}`);
+    if (next) bits.push(`Next ${formatDay(next)}`);
+  }
   else if (t.startDate && t.startDate > state.sched.today) bits.push(`Starts ${formatDay(t.startDate)}`);
   else { const d = dueLabel(t); if (d) bits.push(d.text); }
   return bits.join(' · ');
@@ -1348,22 +1429,32 @@ function markAddPick(scroll = false) {
   if (scroll) el?.scrollIntoView({ block: 'nearest' });
 }
 
-/** Open a match: clear the search and show the task opened, on Tasks (or the Calendar, if it starts later). */
+/** Open a match: clear the search and show the task. */
 function openMatch(id) {
+  if (!find(id)) return;
+  clearAddSearch({ restoreScroll: false });
+  showTask(id);
+}
+
+/** Show a task opened, on Tasks (or on the Calendar, if it starts later or next comes up another day). */
+function showTask(id) {
   const t = find(id);
   if (!t) return;
-  clearAddSearch({ restoreScroll: false });
   // Unfold the list (and block) it's in, so it's there to open.
   for (const k of [rootCtx(t.context), `sub-${t.context}`, t.trelloCard ? 'trello' : null, t.source === 'skylight' ? 'skylight' : null]) {
     if (k && sectionState.collapsed.has(k)) setSectionCollapsed(k, false);
   }
   state.expandedId = id;
-  if (!t.completedAt && t.startDate && t.startDate > state.sched.today) {
-    const [y, m] = t.startDate.split('-').map(Number);
+  const later = t.completedAt ? null
+    : isDaily(t) ? (dailyShowsToday(t, state.sched) ? null : nextRepeatDay(t.repeat, state.sched.today))
+      : t.startDate > state.sched.today ? t.startDate : null;
+  if (later) {
+    const [y, m] = later.split('-').map(Number);
     state.view = 'calendar';
-    state.cal.year = y; state.cal.month0 = m - 1; state.cal.selected = t.startDate;
-    $('#add').elements.start.value = t.startDate;
+    state.cal.year = y; state.cal.month0 = m - 1; state.cal.selected = later;
+    $('#add').elements.start.value = later;
   } else {
+    if (state.view === 'calendar') $('#add').elements.start.value = ''; // the Calendar's day doesn't come along (as in switchView)
     state.view = 'today';
   }
   render({ force: true });
@@ -1402,7 +1493,7 @@ function wireAddSearch() {
 function taskRow(t, { drag = true, showDate = false, showContext = false, grouped = false, dailyDay = null, block = null } = {}) {
   if (searching()) drag = false; // the list is narrowed to what matches: no reordering against hidden neighbours
   const daily = isDaily(t);
-  // On the Calendar, a daily task on a day other than today can't be checked off from there.
+  // On the Calendar, a repeating task on a day other than today can't be checked off from there.
   const otherDay = daily && dailyDay && dailyDay !== state.sched.today;
   const dailyDone = daily && !otherDay && dailyDoneToday(t, state.sched.today);
   const carry = carryInfo(t, state.sched);
@@ -1411,6 +1502,12 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
   const meta = [];
   if (carry.carried) meta.push('<span class="carried">Carried over</span>');
   if (daily && t.repeat.days === 'work') meta.push('<span class="daily-days">Work days</span>');
+  else if (daily && !isEveryDay(t.repeat)) {
+    const missed = otherDay ? null : repeatMissedSince(t, state.sched.today);
+    if (missed) meta.push(`<span class="carried">From ${esc(formatDay(missed))}</span>`);
+    const says = describeRepeat(t.repeat);
+    meta.push(`<span class="daily-days">${esc(says.charAt(0).toUpperCase() + says.slice(1))}</span>`);
+  }
   if (!t.completedAt && t.startDate && t.startDate > state.sched.today) meta.push(`<span class="starts">Starts ${esc(formatDay(t.startDate))}</span>`);
   if (t.priority === 'high') meta.push('<span class="flag">High</span>');
   if (showContext && t.context) meta.push(`<span class="ctx-${esc(t.context)}">${esc(ctxName(t.context))}</span>`);
@@ -1450,7 +1547,7 @@ function taskRow(t, { drag = true, showDate = false, showContext = false, groupe
   <li class="task ${ctx}${live.length ? ' has-subs' : ''}${t.completedAt ? ' done' : ''}${daily ? ' is-daily' : ''}${dailyDone ? ' daily-done' : ''}${drag ? '' : ' no-drag'}${carry.carried && !block ? ' is-carried' : ''}" data-id="${esc(t.id)}" data-group="${esc(daily ? 'daily' : block || dragGroup(t, state.sched))}">
     <div class="row${place === 'aligned' ? ' sub-aligned' : ''}">
       ${drag ? '<span class="drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span>' : ''}
-      <input type="checkbox" class="check" data-act="done" ${t.completedAt || dailyDone ? 'checked' : ''}${otherDay ? ' disabled title="Daily tasks are checked off on the day"' : ''} aria-label="Mark ${esc(t.title)} done${daily ? ' for today' : ''}">
+      <input type="checkbox" class="check" data-act="done" ${t.completedAt || dailyDone ? 'checked' : ''}${otherDay ? ' disabled title="Repeating tasks are checked off on the day"' : ''} aria-label="Mark ${esc(t.title)} done${daily ? ' for today' : ''}">
       ${pillFront}
       ${place === 'after' && subPill ? `<div class="title-wrap">
         <div class="title-line">
@@ -1514,11 +1611,7 @@ function editor(t) {
       <label>Note<textarea data-field="note" rows="3" placeholder="Context, links, who asked">${esc(t.note)}</textarea></label>
       ${t.trelloCard ? trelloLine(t) : ''}
       <div class="line">
-        ${(!listHasDaily(t.context, cats()) || t.trelloCard) && !isDaily(t) ? '' : `<label>Repeats<select data-repeat>
-          <option value=""${!isDaily(t) ? ' selected' : ''}>Doesn't repeat</option>
-          <option value="all"${isDaily(t) && t.repeat.days === 'all' ? ' selected' : ''}>Every day (Daily)</option>
-          <option value="work"${isDaily(t) && t.repeat.days === 'work' ? ' selected' : ''}>Work days only (Daily)</option>
-        </select></label>`}
+        ${(!listHasDaily(t.context, cats()) || t.trelloCard) && !isDaily(t) ? '' : `<label>Repeats<select data-repeat>${repeatOptions(t.repeat)}</select></label>${repeatMoreHtml(t.repeat)}`}
         ${isDaily(t) ? '' : `<label>Starts (optional)${dateField(`<input type="date" data-field="startDate" value="${esc(t.startDate || '')}" title="The day it joins your Tasks list">`, t.startDate)}</label>
         <label>Due (optional)${dateField(`<input type="date" data-field="dueDate" value="${esc(t.dueDate || '')}">`, t.dueDate)}</label>`}
         ${t.trelloCard ? '' : listPickStyle('editor') === 'search' ? `<label class="list-pick-field">List${listPickHtml('editor', t.context)}</label>`
@@ -1612,11 +1705,13 @@ function section(key, title, tasks, { secondary = false, emptyText = null, sorta
   // Your own lists inside this one: each above or below its tasks (Settings > Lists).
   const ownBlocks = (place) => lists.filter((l) => findCategory(l.id, cats())?.place === place)
     .map((l) => taskBlock(`sub-${l.id}`, 'own', ctxName(l.id), key, l.tasks, l.id)).join('');
-  // Daily tasks: their own block at the top of the list, only once there's at least one.
+  // Repeating tasks: their own block at the top of the list, only once there's at least one. It's
+  // called Daily until one that's weekly, monthly, ... is in it.
+  const allDaily = daily.every((t) => isEveryDay(t.repeat));
   const dailyBlock = daily.length ? `
     <div class="daily-block">
-      <h3 class="daily-head">Daily <span class="count">${!dailyDay || dailyDay === state.sched.today
-        ? `${dailyDone} of ${daily.length} done today` : `${daily.length} daily`}</span></h3>
+      <h3 class="daily-head">${allDaily ? 'Daily' : 'Repeating'} <span class="count">${!dailyDay || dailyDay === state.sched.today
+        ? `${dailyDone} of ${daily.length} done today` : `${daily.length} ${allDaily ? 'daily' : 'repeating'}`}</span></h3>
       <ul class="tasks sortable daily-list" data-list="daily-${key}">${daily.map((t) => taskRow(t, { drag: true, dailyDay, showContext: rootCtx(t.context) !== t.context })).join('')}</ul>
     </div>` : '';
   const blocks = dailyBlock + taskBlock('skylight', 'sky', 'Skylight', key, skylight) + taskBlock('trello', 'trello', 'Trello', key, trello)
@@ -1778,7 +1873,7 @@ function calendarHtml() {
   const previewDay = state.sched.workDate > state.sched.today ? state.sched.workDate : null;
   const grid = monthGrid(c.year, c.month0).flat();
   const counts = {};
-  const dailyOpts = { timeZone: dayOpts.timeZone, workDays: state.settings.workDays, settings: state.settings };
+  const dailyOpts = { timeZone: dayOpts.timeZone, workDays: state.settings.workDays, settings: state.settings, today: state.sched.today };
   for (const d of grid) {
     const k = { w: 0, h: 0, a: 0, c: {}, n: 0, d: dailyForDay(state.tasks, d, dailyOpts).length };
     for (const t of tasksForDay(state.tasks, d, dayOpts)) {
@@ -2201,7 +2296,7 @@ function catRowHtml(c) {
     </span>
     <span class="cat-checks">
     <label class="chk" title="Start/stop timers on its tasks, counted on the Time tab"><input type="checkbox" data-cat-timers ${c.timers ? 'checked' : ''}>Timers</label>
-    <label class="chk" title="Its tasks can repeat every day (Daily)"><input type="checkbox" data-cat-daily ${c.daily ? 'checked' : ''}>Daily / Repeats</label>
+    <label class="chk" title="Its tasks can repeat (daily, weekly, monthly and so on)"><input type="checkbox" data-cat-daily ${c.daily ? 'checked' : ''}>Daily / Repeats</label>
     </span>
     <span class="cat-where">
     <label class="where" title="On its own below Work and Home, or as a block inside one of them">Show <select data-cat-parent aria-label="Where ${esc(c.name)} shows">
@@ -2672,6 +2767,11 @@ function wireView() {
       case 'classify': case 'ctx':
         if (find(id)?.trelloCard) break; // Trello tasks stay in Work
         guarded(() => patchTask(id, { context: btn.dataset.val })); break;
+      case 'repeat-wd': {
+        const r = find(id)?.repeat;
+        if (r?.on) { const next = toggleRepeatDay(r, Number(btn.dataset.wd)); if (next !== r) setRepeat(id, next); else toast('Pick at least one day'); }
+        break;
+      }
       case 'prio': guarded(() => patchTask(id, { priority: btn.dataset.val })); break;
       case 'delete': guarded(() => removeTask(id)); break;
       case 'trello-open': { // the link opens the card; this only says today's time, to enter there
@@ -3068,15 +3168,15 @@ function wireView() {
       return;
     }
     if (el.matches('select[data-repeat]') && id) {
-      const t = find(id);
-      const days = el.value;
-      const patch = days
-        ? { repeat: { ...(t.repeat || defaultRepeat(rootCtx(t.context))), days }, dueDate: null, startDate: null }
-        : { repeat: null };
-      guarded(async () => {
-        await patchTask(id, patch);
-        toast(days ? `Daily: ${days === 'work' ? 'on work days' : 'every day'}` : 'No longer repeats');
-      });
+      const today = state.sched.today;
+      setRepeat(id, el.value ? newRepeat(el.value, { today, from: find(id)?.repeat?.from || today }) : null);
+      return;
+    }
+    if (el.matches('input[data-repeat-from]') && id) {
+      const r = find(id)?.repeat;
+      if (!r?.from) return;
+      if (!el.value) { el.value = r.from; return; }
+      setRepeat(id, newRepeat(r.days, { today: state.sched.today, from: el.value }));
       return;
     }
     if (el.hasAttribute('data-sub-status')) {

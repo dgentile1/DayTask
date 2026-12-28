@@ -936,16 +936,16 @@ with sync_playwright() as p:
         return ' '.join(h.inner_text().split()) if h.count() else ''
     d = open_page(browser, 400, 900, '2026-11-03T16:00:00Z', 'daily')  # Tue 10:00
     check(d.locator('.daily-block').count() == 0, 'no Daily section until a daily task exists')
-    d.click('#add [data-ctx="work"]'); d.click('#add [data-daily]')
-    check(not d.locator('#add .due-pick').is_visible(), 'Daily on: due date hidden in the add form')
+    d.click('#add [data-ctx="work"]'); d.select_option('#add [data-add-repeat]', 'work')
+    check(not d.locator('#add .due-pick').is_visible(), 'repeating: due date hidden in the add form')
     d.fill('#add input[name=title]', 'Check CI dashboard'); d.press('#add input[name=title]', 'Enter'); d.wait_for_timeout(300)
     ci = row('Check CI dashboard')
     check(ci['repeat'] == {'days': 'work', 'doneOn': None, 'subsOn': None} and ci['due_date'] is None, f'saved as daily on work days: {ci["repeat"]}')
-    check(d.locator('#add [data-daily]').get_attribute('aria-pressed') == 'false', 'toggle resets after adding')
-    d.click('#add [data-daily]'); d.fill('#add input[name=title]', 'Review PRs'); d.press('#add input[name=title]', 'Enter'); d.wait_for_timeout(300)
-    d.click('#add [data-ctx="home"]'); d.click('#add [data-daily]')
+    check(d.input_value('#add [data-add-repeat]') == '', 'the repeat menu resets after adding')
+    d.select_option('#add [data-add-repeat]', 'work'); d.fill('#add input[name=title]', 'Review PRs'); d.press('#add input[name=title]', 'Enter'); d.wait_for_timeout(300)
+    d.click('#add [data-ctx="home"]'); d.select_option('#add [data-add-repeat]', 'all')
     d.fill('#add input[name=title]', 'Take vitamins'); d.press('#add input[name=title]', 'Enter'); d.wait_for_timeout(300)
-    check(row('Take vitamins')['repeat']['days'] == 'all', 'home daily defaults to every day')
+    check(row('Take vitamins')['repeat']['days'] == 'all', 'saved as every day')
     check(daily_titles(d, 'work') == ['Check CI dashboard', 'Review PRs'] and daily_titles(d, 'home') == ['Take vitamins'],
           'Daily section at the top of Work and of Home')
     first_in_work = d.evaluate("""() => { const s = document.querySelector('ul[data-list="daily-work"]').closest('section');
@@ -988,6 +988,20 @@ with sync_playwright() as p:
     d.select_option('li.task.ctx-work select[data-repeat]', ''); d.wait_for_timeout(400)
     check(row('Quarterly backup check')['repeat'] is None and 'Quarterly backup check' in titles(d, 'work'), "Doesn't repeat: back to the normal list")
     d.locator('li.task', has_text='Quarterly backup check').locator('[data-act="collapse"]').click()
+    # Weekly, from the add form and changed in the editor.
+    d.click('#add [data-ctx="home"]'); d.select_option('#add [data-add-repeat]', 'week')
+    check(d.input_value('#add [data-repeat-from]') == '2026-11-03' and 'every Tue' in d.inner_text('#add .repeat-says'), 'Weekly: first on today, said in words')
+    d.fill('#add input[name=title]', 'Water plants'); d.press('#add input[name=title]', 'Enter'); d.wait_for_timeout(300)
+    check(row('Water plants')['repeat'] == {'days': 'week', 'from': '2026-11-03', 'since': '2026-11-03', 'doneOn': None, 'subsOn': None}, f"saved as weekly: {row('Water plants')['repeat']}")
+    check(daily_titles(d, 'home') == ['Take vitamins', 'Water plants'] and daily_head(d, 'home') == 'Repeating 0 of 2 done today', f'heading once one is not daily: {daily_head(d, "home")!r}')
+    wp = d.locator('li.task', has_text='Water plants'); wp.locator('[data-act="expand"]').click()
+    wp.locator('select[data-repeat]').select_option('weekdays'); d.wait_for_timeout(300)
+    wp.locator('[data-wd="4"]').click(); d.wait_for_timeout(300)
+    check(row('Water plants')['repeat']['on'] == [2, 4] and 'Every Tue, Thu' in wp.locator('.title-btn .meta').inner_text(), 'editor: certain weekdays')
+    wp.locator('select[data-repeat]').select_option('2weeks'); d.wait_for_timeout(300)
+    wp.locator('[data-repeat-from]').fill('2026-11-09'); d.evaluate('document.activeElement.blur()'); d.wait_for_timeout(400)
+    check(row('Water plants')['repeat']['from'] == '2026-11-09' and daily_titles(d, 'home') == ['Take vitamins'], 'every 2 weeks from next Monday: off the list until then')
+    db['tasks'] = [r for r in db['tasks'] if r['title'] != 'Water plants']; state['version'] += 1; d.wait_for_timeout(700)
     # Phone sees them; Calendar leaves them out.
     desk_order = daily_titles(d, 'work')
     ph = open_page(browser, 390, 844, '2026-11-03T16:00:00Z', 'daily-phone')
@@ -1401,8 +1415,8 @@ with sync_playwright() as p:
     def sec_titles(pg): return pg.eval_on_selector_all('#view > .section > h2', 'e => e.map(x => (x.querySelector(".section-title") || x.firstChild).textContent.trim())')
     check('App' not in sec_titles(ap), 'no App section until something is in it')
     ap.click('#add [data-ctx="app"]')
-    check(ap.get_attribute('#add [data-ctx="app"]', 'aria-pressed') == 'true' and not ap.locator('#add [data-daily]').is_visible(),
-          'add form: App next to Work and Home; Daily toggle hidden for App')
+    check(ap.get_attribute('#add [data-ctx="app"]', 'aria-pressed') == 'true' and not ap.locator('#add [data-add-repeat]').is_visible(),
+          'add form: App next to Work and Home; repeat menu hidden for App')
     ap.fill('#add input[name=title]', 'Add CSV export to Time tab'); ap.press('#add input[name=title]', 'Enter'); ap.wait_for_timeout(300)
     ap.fill('#add input[name=title]', 'Dark mode for print'); ap.press('#add input[name=title]', 'Enter'); ap.wait_for_timeout(300)
     check(row('Add CSV export to Time tab')['context'] == 'app' and row('Add CSV export to Time tab')['repeat'] is None, 'saved in the App list')

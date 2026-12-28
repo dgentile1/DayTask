@@ -2,7 +2,7 @@
 import { normalizeNoteCategories } from '../integrations/granola/notes.js';
 import { addDays, localParts, weekdayOf } from './dates.js';
 import { normalizeColors } from './colors.js';
-import { isDaily, dailyShowsToday, dailyDoneToday } from './daily.js';
+import { isDaily, isEveryDay, dailyShowsToday, dailyDoneToday, repeatFallsOn } from './daily.js';
 import { isOpenSubtask, cleanStatus, COMMON_STATUSES } from './subtasks.js';
 import { isHex } from './colors.js';
 export { dailyDoneToday };
@@ -695,14 +695,16 @@ export function workComesBack(prev, next, instant) {
 }
 
 /**
- * Daily tasks the Calendar shows on `day`: every day they repeat (all days, or the work
- * days in settings), from the day they were added (or their start date) onward.
+ * Repeating tasks the Calendar shows on `day`. Daily ones: every day they repeat (all days, or the
+ * work days in settings), from the day they were added (or their start date) onward. The others:
+ * each day they come up and, on `today`, also one that was missed and is still waiting.
  */
-export function dailyForDay(tasks, day, { timeZone, workDays, settings = null }) {
+export function dailyForDay(tasks, day, { timeZone, workDays, settings = null, today = null }) {
   // With settings, days off count too (a "work days only" daily task skips your days off).
   const workDay = settings ? isWorkDate(day, settings) : workDays.includes(weekdayOf(day));
   return tasks.filter((t) => {
     if (t.completedAt || !isDaily(t)) return false;
+    if (!isEveryDay(t.repeat)) return day === today ? dailyShowsToday(t, { today }) : repeatFallsOn(t.repeat, day);
     if (t.repeat.days === 'work' && !workDay) return false;
     const first = t.startDate || (t.createdAt ? localParts(new Date(t.createdAt), timeZone).date : null);
     return !first || day >= first;

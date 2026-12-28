@@ -228,7 +228,7 @@ with sync_playwright() as p:
     check(pg.locator('li.task', has_text='Take out trash').locator('.src', has_text='Skylight').count() == 1, 'task shows a Skylight label')
     check(pg.locator('.sky-error').count() == 0, 'no red box when the pull works')
     # --- Home: Daily, then the Skylight block, then the regular Home tasks
-    pg.click('#add [data-ctx="home"]'); pg.click('#add [data-daily]')
+    pg.click('#add [data-ctx="home"]'); pg.select_option('#add [data-add-repeat]', 'all')
     pg.fill('#add input[name=title]', 'Take vitamins'); pg.press('#add input[name=title]', 'Enter'); pg.wait_for_timeout(300)
     pg.click('#add [data-ctx="home"]')
     pg.fill('#add input[name=title]', 'Fix porch light'); pg.press('#add input[name=title]', 'Enter'); pg.wait_for_timeout(300)

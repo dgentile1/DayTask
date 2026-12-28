@@ -504,7 +504,17 @@ ul.subtasks { list-style: none; margin: -4px 0 0; padding: 0 12px 8px 66px; disp
 .sky-head .count, .trello-head .count, .own-head .count { color: var(--muted); font-weight: 400; font-size: .82rem; }
 .task.daily-done .title-btn .t { text-decoration: line-through; color: var(--muted); }
 .meta .daily-days { color: var(--daily-text); }
-.toggle.daily-toggle[aria-pressed="true"] { background: var(--daily); border-color: var(--daily); color: var(--on-daily); }
+/* How often a task repeats: the menu in the add form, and the weekdays or first date it needs (there and in the editor) */
+.repeat-pick {
+  border: 1px solid var(--line); background: transparent; border-radius: var(--radius); padding: 5px 8px; font-size: .9rem;
+  max-width: 100%; field-sizing: content;
+}
+.repeat-pick option { background: var(--surface); color: var(--ink); }
+.repeat-pick.on { background: var(--daily); border-color: var(--daily); color: var(--on-daily); }
+.repeat-more { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.repeat-more .repeat-says { color: var(--daily-text); font-size: .9rem; }
+.wd-pick button { padding: 5px 0; width: 2.1em; }
+.wd-pick button[aria-pressed="true"] { background: var(--daily); color: var(--on-daily); }
 .editor select[data-repeat] { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: 7px 8px; }
 
 .check:disabled { opacity: .45; cursor: not-allowed; }
