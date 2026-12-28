@@ -1,4 +1,4 @@
-"""Date boxes: the picker stays open while the app redraws behind it, and typing a date keeps the cursor.
+"""Date boxes and dropdowns stay open while the app redraws behind them, and typing a date keeps the cursor.
 Run like run.py: python dates.py (CHROMIUM=path uses another Chromium). Needs one that knows :open (133+).
 """
 import json, os, sys
@@ -56,9 +56,9 @@ with sync_playwright() as p:
     def is_open(sel): return pg.evaluate("s => document.querySelector(s).matches(':open')", sel)
     def row(): return pg.locator('li.task .title-btn').first.inner_text()
 
-    for name, sel in (('Starts', '[data-field=startDate]'), ('Due', '[data-field=dueDate]')):
+    for name, sel in (('Starts', '[data-field=startDate]'), ('Due', '[data-field=dueDate]'), ('Repeats', '[data-repeat]')):
         open_picker(sel)
-        check(is_open(sel), f'{name}: the picker opens')
+        check(is_open(sel), f'{name}: it opens')
         change_elsewhere()
         check(is_open(sel), f'{name}: it stays open when a change arrives from another device')
         pg.keyboard.press('Escape'); pg.locator('#band').click(position={'x': 3, 'y': 3}); pg.wait_for_timeout(300)
@@ -79,6 +79,16 @@ with sync_playwright() as p:
           f'typing a whole date keeps the cursor in the box: {task["due_date"]}')
     pg.locator('#band').click(position={'x': 3, 'y': 3}); pg.wait_for_timeout(300)
     check('Dec 24' in row(), f'the typed date shows once you leave the box: {row()!r}')
+
+    pg.locator('[data-repeat]').focus()
+    task['title'] = 'Renamed on the phone'; change_elsewhere()
+    check('Renamed on the phone' in row(), f'a closed dropdown with the cursor on it doesn\'t hold back changes: {row()!r}')
+
+    # Last: a repeating task has no dates.
+    open_picker('[data-repeat]')
+    pg.keyboard.press('ArrowDown'); pg.keyboard.press('Enter'); pg.wait_for_timeout(700)
+    check(bool(task['repeat']) and pg.locator('[data-field=dueDate]').count() == 0,
+          f'a picked repeat is saved and shown right away: {task["repeat"]}')
     check(not errors, f'no page errors {errors}')
     browser.close()
 sys.exit(1 if failed else 0)

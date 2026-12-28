@@ -652,18 +652,22 @@ for (const type of ['input', 'change']) {
 // A redraw replaces the date boxes, and the browser closes a date picker whose box is gone, so being
 // in a date box counts as typing. Once a day is picked and the picker has closed, redraws go ahead
 // again. Browsers that can't say whether the picker is open (iPhones, which also report a change
-// while it's still open) wait until you leave the box.
+// while it's still open) wait until you leave the box. Dropdowns close the same way, but there's
+// nothing to type in one, so only an open one holds redraws.
 let datePicker = null; // date box whose picker was opened
 let datePicked = null; // date box whose picker closed with a day picked
+let menuTapped = null; // dropdown tapped and nothing picked yet: stands in for "open" where :open is unknown
 let focusMoving = false; // a box just reported a change while focus was on its way elsewhere
 for (const type of ['click', 'keydown']) {
   document.addEventListener(type, (e) => {
     datePicker = datePicked = null;
+    menuTapped = type === 'click' && e.target.tagName === 'SELECT' ? e.target : null;
     if (!e.target.matches?.('input[type=date]')) return;
     setTimeout(() => { if (pickerOpen(e.target)) datePicker = e.target; }, 0);
   }, true);
 }
 document.addEventListener('change', (e) => {
+  menuTapped = null;
   if (e.target === datePicker && !pickerOpen(e.target)) datePicked = e.target;
   // Clicking from one box to another (or typing a date, which goes from month to day by itself)
   // leaves an instant where no box has the cursor. Redrawing then would replace the box you're going to.
@@ -672,14 +676,14 @@ document.addEventListener('change', (e) => {
     setTimeout(() => { focusMoving = false; if (renderPending) render(); }, 0);
   }
 }, true); // before the box's own handler, which saves the date and redraws
-function pickerOpen(input) {
-  try { return input.matches(':open'); } catch { return false; } // older browsers don't know :open
-}
+const KNOWS_OPEN = !!window.CSS?.supports?.('selector(:open)');
+function pickerOpen(input) { return KNOWS_OPEN && input.matches(':open'); }
 
 function isTyping() {
   if (focusMoving) return true;
   const a = document.activeElement;
   if (a?.type === 'date' && a.closest('#view, #band')) return a !== datePicked;
+  if (a?.tagName === 'SELECT' && a.closest('#view, #band')) return KNOWS_OPEN ? pickerOpen(a) : a === menuTapped;
   return !!(a && a.closest('#view, #band') && (a.tagName === 'TEXTAREA' ||
     (a.tagName === 'INPUT' && ['text', 'search', 'email', 'number', 'time', 'tel', 'url', ''].includes(a.type))));
 }
