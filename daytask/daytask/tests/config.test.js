@@ -17,6 +17,14 @@ test('only the staging address uses the staging database', () => {
   assert.equal(DAYTASK_CONFIG, live); // no address (as here): the real one
 });
 
+test('schema.sql locks down every table and lets the signed-in user reach it', () => {
+  const sql = readFileSync(new URL('../supabase/schema.sql', import.meta.url), 'utf8');
+  const tables = [...sql.matchAll(/create table if not exists (public\.\w+)/g)].map((m) => m[1]);
+  const granted = sql.match(/grant select, insert, update, delete on ([^;]+) to authenticated;/)[1].split(/,\s*/);
+  assert.deepEqual(granted.sort(), tables.sort());
+  for (const t of tables) assert.match(sql, new RegExp(`alter table ${t.replace('.', '\\.')}\\s+enable row level security`));
+});
+
 test('the real project comes first in config.js, where the Skylight deploy looks for it', () => {
   const src = readFileSync(new URL('../web/config.js', import.meta.url), 'utf8');
   assert.equal(src.match(/https:\/\/[a-z0-9]+\.supabase\.co/)[0], live.supabaseUrl);

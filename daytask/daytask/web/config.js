@@ -10,8 +10,8 @@ const LIVE = {
 // The staging copy, for trying changes out: its own project, with test data only.
 const STAGING = {
   staging: true,
-  supabaseUrl: 'https://YOUR-PROJECT.supabase.co',
-  supabaseAnonKey: 'YOUR-ANON-KEY',
+  supabaseUrl: 'https://qfqlfyqdwcnobdpsricf.supabase.co',
+  supabaseAnonKey: 'sb_publishable_UL5OwCY9aH4NHycKSPcmMA_x47uH2qW',
 };
 
 // The address decides, not the branch, so this file is the same everywhere and merging staging into

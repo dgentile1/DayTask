@@ -156,3 +156,9 @@ alter table public.meeting_notes add column if not exists edited_summary text; -
 
 -- Trello cards (also migrations/014_trello_card.sql).
 alter table public.tasks add column if not exists trello_card text check (char_length(trello_card) <= 100); -- null = not linked
+
+-- Let the signed-in user reach the tables. Newer Supabase projects don't do this on their own; on older
+-- ones it changes nothing. The policies above still limit each user to their own rows. Add new tables here.
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.tasks, public.user_settings, public.import_log,
+  public.time_entries, public.meeting_notes to authenticated;
