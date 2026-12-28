@@ -308,14 +308,15 @@ Note the resulting `https://` URL.
 To set it up once:
 1. In Supabase, create a second project (`daytask-staging`) and do steps 2 to 5 of section 1 in it. The free plan allows two active projects. One that isn't used for about a week pauses; unpause it from its dashboard.
 2. Put its Project URL and anon (or publishable) key under `STAGING` in `web/config.js`, and push the `staging` branch.
-3. Open the staging address and sign in with the user you made in the staging project.
+3. For Skylight, Trello and Granola, push the `staging` branch: `.github/workflows/deploy-staging-functions.yml` deploys their functions to the staging project (it needs the `SUPABASE_ACCESS_TOKEN` secret from Skylight's Automatic deploys). Then, in the staging project's dashboard, open Edge Functions > Secrets and add the same secrets as the real project: `SKYLIGHT_EMAIL`, `SKYLIGHT_PASSWORD`, `SKYLIGHT_ALLOWED_EMAILS` (and `SKYLIGHT_FRAME` if you use it), `TRELLO_KEY`, `TRELLO_TOKEN` and `TRELLO_ALLOWED_EMAILS`. The two allowed-emails ones take the email you sign in to staging with.
+4. Open the staging address and sign in with the user you made in the staging project. In Settings, set up Imports and anything else you want to match the real app.
 
 To use it:
 1. Push a change to `staging` and try it there.
 2. If the change has a new file in `supabase/migrations/`, run it in the staging project first, and in the real project before the next step.
 3. When it's good, merge `staging` into `main` and push: the real app updates.
 
-Staging starts empty, and nothing copies between the two. It doesn't pull from Skylight on its own, and Skylight and Trello don't work there, because their functions aren't deployed to the staging project. Leave them out: they'd change your real Skylight and Trello. The desktop app always opens the address in `desktop.json`, so test in a browser.
+Staging starts empty, and nothing copies between the two. Skylight, Trello and Granola work the same as in the real app, **on your real accounts**: checking off, renaming or editing the note of a Skylight chore on staging changes it in Skylight, and the real app picks that up on its next pull. To test that safely, use a chore made for testing. Trello and Granola are only read. The desktop app always opens the address in `desktop.json`, so test in a browser.
 
 ### 5. Phone
 Open the URL in Safari (iPhone) or Chrome (Android), sign in, then Share, Add to Home Screen (or the browser menu's Install app).

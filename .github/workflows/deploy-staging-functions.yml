@@ -1,0 +1,63 @@
+# Deploys the Edge Functions (Skylight, Trello, Granola sign-in) to the staging Supabase project
+# whenever their code changes on the staging branch. The real project is never touched from here.
+#
+# Uses the same repository secret as deploy-skylight.yml (SUPABASE_ACCESS_TOKEN). The project is
+# STAGING in web/config.js. The functions' own secrets are set in the staging project (see README).
+name: Deploy functions to staging
+
+on:
+  push:
+    branches: [staging]
+    paths:
+      - 'daytask/daytask/supabase/functions/**'
+      - '.github/workflows/deploy-staging-functions.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-staging-functions
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: daytask/daytask
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Check the token is set
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
+            echo "::error::Add the SUPABASE_ACCESS_TOKEN secret: repo Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Find the staging project
+        id: project
+        run: |
+          ref=$(node --input-type=module -e "
+            import { configFor } from './web/config.js';
+            const ref = (c) => c.supabaseUrl.match(/^https:\/\/([a-z0-9]+)\.supabase\.co$/)?.[1];
+            const staging = ref(configFor('staging.'));
+            if (staging && staging !== ref(configFor(''))) console.log(staging);
+          ")
+          if [ -z "$ref" ]; then echo "::error::No separate staging project in web/config.js"; exit 1; fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      # --no-verify-jwt: each function checks your DayTask sign-in itself (see its index.ts).
+      - name: Deploy
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          for f in skylight trello granola-auth; do
+            supabase functions deploy "$f" --remote="${{ steps.project.outputs.ref }}" --no-verify-jwt --yes
+          done

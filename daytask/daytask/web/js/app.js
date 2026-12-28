@@ -4392,7 +4392,7 @@ async function startApp(uid) {
   askAboutExtension();
   loadWebGranolaLogin();
   loadNotes().then(() => requestGranolaSync());
-  if (state.settings.skylightAutoPull && !store.isStaging) doSkylightPull({ auto: true }); // once per app open, in the background
+  if (state.settings.skylightAutoPull) doSkylightPull({ auto: true }); // once per app open, in the background
   unsubscribe?.();
   unsubscribe = store.subscribe(
     (change) => (change?.table === 'meeting_notes' ? scheduleNotesReload() : scheduleReload()),
@@ -4436,7 +4436,7 @@ function showSignIn(message) {
 /** Staging looks different everywhere, so it's never mistaken for the real app. */
 function markStaging() {
   document.title = 'DayTask (staging)';
-  const bar = '<div class="staging-bar">Staging: test data, not your real tasks</div>';
+  const bar = '<div class="staging-bar">Staging: test tasks. Skylight changes are real.</div>';
   $('#signin-form').insertAdjacentHTML('afterbegin', bar);
   document.querySelector('.topbar').insertAdjacentHTML('afterbegin', bar);
 }
