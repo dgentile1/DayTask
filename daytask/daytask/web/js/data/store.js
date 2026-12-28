@@ -1,5 +1,6 @@
 // Storage + sync via Supabase (free tier). The only module that knows about Supabase.
-import { DAYTASK_CONFIG } from '../../config.js';
+import { DAYTASK_CONFIG, configFor } from '../../config.js';
+import { siteFor } from './copy.js';
 import { normalizeSubtasks, sortSubtasks } from '../core/subtasks.js';
 import { normalizeRepeat } from '../core/daily.js';
 
@@ -52,7 +53,36 @@ export async function signIn(email, password) {
   return check(await sb.auth.signInWithPassword({ email, password })).session;
 }
 export async function signOut() {
+  forgetStaging();
   await sb.auth.signOut();
+}
+export async function userEmail() {
+  return (await getSession())?.user?.email ?? '';
+}
+
+// Go to staging can copy live's data there first (js/staging.js). That needs a sign-in to staging too:
+// it's a second one, kept under its own name, and only on live.
+const STAGING_AUTH = 'daytask.stagingAuth';
+const STAGING_CONFIG = !isStaging && otherSite ? configFor(new URL(otherSite).hostname) : null;
+let stagingSb = null;
+const stagingAuth = () => (stagingSb ??= window.supabase.createClient(STAGING_CONFIG.supabaseUrl, STAGING_CONFIG.supabaseAnonKey, {
+  auth: { persistSession: true, autoRefreshToken: false, detectSessionInUrl: false, storageKey: STAGING_AUTH },
+})).auth;
+export async function signInToStaging(email, password) {
+  check(await stagingAuth().signInWithPassword({ email, password }));
+}
+export function forgetStaging() {
+  stagingSb = null;
+  try { localStorage.removeItem(STAGING_AUTH); } catch { /* storage unavailable */ }
+}
+/** Live and staging, for copyData. Null if this device isn't signed in to staging. */
+export async function copySites() {
+  const { data, error } = await stagingAuth().getSession();
+  if (error && (error.name === 'AuthRetryableFetchError' || !error.status)) check({ error }); // offline, say
+  if (error || !data.session) return null;
+  const session = await getSession();
+  if (!session) throw new Error('Your sign-in here has expired. Reload DayTask and sign in again.');
+  return { from: siteFor(DAYTASK_CONFIG, session), to: siteFor(STAGING_CONFIG, data.session) };
 }
 
 /** Open tasks plus anything completed today. */

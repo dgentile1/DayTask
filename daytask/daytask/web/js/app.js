@@ -18,6 +18,7 @@ import { runSkylightImport, planSkylightSync, syncFingerprintsToCheck, titleFing
 import { createSkylightPusher, skylightChoreRef, tasksDoneInSkylight, tasksReopenedInSkylight, doneFingerprint } from './integrations/skylight/push.js';
 import { parseTrelloCardUrl, trelloCardUrl, fillFromCard, cardDaySeconds, formatHm, claudeTimePrompt, ACTIVE_BOARD, ACTIVE_LISTS } from './integrations/trello/trello.js';
 import { host } from './host.js';
+import { askGoToStaging } from './staging.js';
 import { WEB_VERSION } from './version.js';
 import { applyTheme, applyCachedTheme, activeTheme, onThemeChange } from './theme.js';
 import {
@@ -2576,7 +2577,7 @@ function settingsHtml() {
     <p class="hint" style="margin:0">${store.isStaging
       ? 'You\'re on staging, the copy for trying changes out. Your real tasks are on live.'
       : 'Staging is a separate copy for trying changes out, with its own tasks and sign-in. Skylight is the same one, so changes to chores there are real.'}</p>
-    <div><a class="plain" href="${esc(store.otherSite)}">${store.isStaging ? 'Go to live' : 'Go to staging'}</a></div>` : ''}
+    <div><a class="plain" href="${esc(store.otherSite)}"${store.isStaging ? '' : ' data-act="go-staging"'}>${store.isStaging ? 'Go to live' : 'Go to staging'}</a></div>` : ''}
 `,
   };
   const dialog = (g) => `
@@ -3140,6 +3141,7 @@ function wireView() {
         render(); break;
       case 'settings-open': settingsGroup = btn.dataset.group; showSettingsDialog(); break;
       case 'settings-cancel': cancelSettingsDialog(); break;
+      case 'go-staging': e.preventDefault(); askGoToStaging({ pending: () => sync.status().pending }); break;
       case 'signout': {
         const n = sync.status().pending;
         if (n && !confirm(`${n} change${n === 1 ? ' hasn\'t' : 's haven\'t'} reached Supabase yet and will be lost if you sign out now. Sign out anyway?`)) break;

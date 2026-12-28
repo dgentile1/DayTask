@@ -2,7 +2,7 @@
 // Strategy: network first (so updates arrive as soon as you're online), falling back to the
 // stored copy when offline or when the network is too slow. Supabase traffic is never touched;
 // task data offline is handled by js/data/sync.js.
-const CACHE = 'daytask-app-v24';
+const CACHE = 'daytask-app-v25';
 const FILES = [
   './',
   'index.html',
@@ -18,6 +18,7 @@ const FILES = [
   'vendor/Sortable.min.js',
   'js/app.js',
   'js/host.js',
+  'js/staging.js',
   'js/theme.js',
   'js/version.js',
   'js/core/colors.js',
@@ -29,6 +30,7 @@ const FILES = [
   'js/core/search.js',
   'js/core/subtasks.js',
   'js/core/timer.js',
+  'js/data/copy.js',
   'js/data/store.js',
   'js/data/sync.js',
   'js/integrations/granola/importer.js',

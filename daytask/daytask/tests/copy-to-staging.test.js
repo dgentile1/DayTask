@@ -2,7 +2,8 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { PassThrough } from 'node:stream';
-import { copyLiveToStaging, prompter, TABLES } from '../scripts/copy-live-to-staging.js';
+import { copyLiveToStaging, prompter } from '../scripts/copy-live-to-staging.js';
+import { TABLES } from '../web/js/data/copy.js';
 
 const live = { supabaseUrl: 'https://live.test', supabaseAnonKey: 'live-key' };
 const staging = { staging: true, supabaseUrl: 'https://staging.test', supabaseAnonKey: 'staging-key' };
@@ -91,7 +92,7 @@ test('a failure part way says so, and running again finishes', async () => {
 test('never copies onto live', async () => {
   await assert.rejects(run({ live: staging, staging: live }), /two different projects/);
   await assert.rejects(run({ staging: { ...live, staging: true } }), /two different projects/);
-  assert.deepEqual(calls, []);
+  assert.deepEqual([...writes('staging'), ...writes('live')], []);
 });
 
 test('it copies every table in schema.sql', () => {

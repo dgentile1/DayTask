@@ -392,13 +392,13 @@ ul.subtasks { list-style: none; margin: -4px 0 0; padding: 0 12px 8px 66px; disp
   box-shadow: 0 0 0 3px var(--soon-bg);
 }
 .meta .next-sub { font-weight: 400; }
-#nest-dialog, #ext-dialog, #workback-dialog, #timer-dialog {
+#nest-dialog, #ext-dialog, #workback-dialog, #timer-dialog, #staging-dialog {
   border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink);
   padding: 18px; width: min(360px, calc(100vw - 32px)); box-shadow: 0 10px 40px rgba(0,0,0,.25);
 }
-#nest-dialog::backdrop, #ext-dialog::backdrop, #workback-dialog::backdrop, #timer-dialog::backdrop { background: rgba(10, 14, 18, .45); }
-#nest-dialog h2, #ext-dialog h2, #workback-dialog h2, #timer-dialog h2 { margin: 0 0 8px; font-size: 1.1rem; }
-#nest-dialog p, #ext-dialog p, #workback-dialog p, #timer-dialog p { margin: 0 0 8px; overflow-wrap: anywhere; }
+#nest-dialog::backdrop, #ext-dialog::backdrop, #workback-dialog::backdrop, #timer-dialog::backdrop, #staging-dialog::backdrop { background: rgba(10, 14, 18, .45); }
+#nest-dialog h2, #ext-dialog h2, #workback-dialog h2, #timer-dialog h2, #staging-dialog h2 { margin: 0 0 8px; font-size: 1.1rem; }
+#nest-dialog p, #ext-dialog p, #workback-dialog p, #timer-dialog p, #staging-dialog p { margin: 0 0 8px; overflow-wrap: anywhere; }
 #nest-dialog ul { margin: 0 0 12px; padding-left: 18px; color: var(--muted); font-size: .9rem; display: grid; gap: 3px; }
 .dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; }
 
@@ -486,6 +486,12 @@ ul.subtasks { list-style: none; margin: -4px 0 0; padding: 0 12px 8px 66px; disp
 .dialog-actions { display: grid; gap: 8px; }
 .dialog-actions .primary, .dialog-actions .plain { width: 100%; padding: 10px 14px; font-size: 1rem; }
 .dialog-actions .link { justify-self: center; margin-top: 2px; font-size: .92rem; }
+#staging-dialog .dialog-note { color: var(--muted); font-size: .9rem; }
+#staging-dialog .dialog-error { color: var(--danger); font-weight: 700; white-space: pre-line; }
+#staging-dialog fieldset { display: grid; gap: 10px; margin: 0 0 10px; padding: 0; border: 0; }
+#staging-dialog fieldset[hidden] { display: none; }
+#staging-dialog legend { padding: 0; margin-bottom: 8px; font-weight: 700; }
+#staging-dialog label { display: grid; gap: 4px; font-size: .9rem; color: var(--muted); }
 
 /* Daily tasks */
 .daily-block { margin-bottom: 8px; }
