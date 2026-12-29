@@ -3159,6 +3159,7 @@ function wireView() {
         showTask(btn.dataset.id); // unfolds the list it's in
         break;
       case 'import': doImport([]); break;
+      case 'granola-new': toast('Opening Granola. Nothing happening? Check that Granola is installed on this device.'); break; // the link does the rest
       case 'granola-manual': openGranolaWindow(); break;
       case 'granola-window-close': closeGranolaWindow(); break;
       case 'note-open': openNote(btn.dataset.note); break;
@@ -3812,6 +3813,11 @@ function notesPaneHtml() {
   </nav>`;
 }
 
+// Opens the Granola app on a new note, which starts transcribing (add &auto_transcribe=0 for one that doesn't).
+// Not in Granola's docs; read from its Windows app. In the desktop app it must open as a new window: the shell
+// hands those to Windows, but takes a plain link to another app for a page that failed to load.
+const GRANOLA_NEW_NOTE = 'granola://new-document?creation_source=daytask';
+
 function notesHtml() {
   const cats = state.settings.noteCategories;
   if (state.notesFilter !== 'all' && state.notesFilter !== 'none' && !cats.some((c) => c.id === state.notesFilter)) state.notesFilter = 'all';
@@ -3823,7 +3829,10 @@ function notesHtml() {
     ${notesPaneHtml()}
     <section class="notes-main" aria-label="Meeting notes">
       <div class="notes-top">
-        <input type="search" data-notes-query value="${esc(state.notesQuery)}" placeholder="Search titles, people and note text" aria-label="Search meeting notes">
+        <div class="notes-search">
+          <input type="search" data-notes-query value="${esc(state.notesQuery)}" placeholder="Search titles, people and note text" aria-label="Search meeting notes">
+          <a class="primary" data-act="granola-new" href="${GRANOLA_NEW_NOTE}"${host.available ? ' target="_blank" rel="noopener noreferrer"' : ''} title="Start a new note in Granola">New note</a>
+        </div>
         ${granolaStatusHtml()}
       </div>
       <div id="notes-list">${body}</div>

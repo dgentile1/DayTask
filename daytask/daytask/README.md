@@ -111,6 +111,10 @@ It needs no secrets. Until it's deployed, Connect Granola on a phone says the si
 
 Code: `desktop/GranolaSync.cs` (sign-in, encrypted login store, MCP client, sync, Granola window), `web/js/integrations/granola/mcp.js` (the same sign-in, MCP client and sync for phones and browsers; tested with a stand-in for Granola), `supabase/functions/granola-auth/` (the sign-in relay; `relay.js` is tested), `web/js/integrations/granola/notes.js` (what to keep, filtering, grouping; pure, tested), `web/js/core/markdown.js` (safe Markdown rendering; tested).
 
+### Starting a note
+
+**New note** on the Notes tab opens the Granola app on a new note and starts transcribing. It uses the link `granola://new-document`, which Granola's Windows app accepts but Granola doesn't document, so an update could change it. The note shows in DayTask after Granola has written its enhanced notes and the next sync runs.
+
 ### Adding notes by hand
 
 On the Notes tab, **Manual** (beside **Sync now**, or beside **Connect Granola** when this device isn't connected) opens a window to paste notes copied from Granola. Your action items are added to Tasks and the window lists what was added, skipped, or belongs to someone else. Notes you've pasted but not imported are kept if you close it. A note's **Add my action items to Tasks** shows its result in the same window. The **Import** tab is only for Skylight.
