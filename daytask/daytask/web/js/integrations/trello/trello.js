@@ -78,6 +78,22 @@ export const ACTIVE_LISTS = Object.freeze([
   'Corrections & Improvements', 'Back from Testing', 'Passed Testing',
 ]);
 
+/**
+ * The cards offered on the Time tab for a task with no card of its own, in groups, each A to Z:
+ * the ones you always want, then your tasks' cards, then the active ones, then any other card with
+ * time that week (its task is finished). A card shows once, in the first group it belongs to; empty
+ * groups are left out. Each list is [{ card, label }]; returns [{ label, cards: [{ card, label }] }].
+ */
+export function cardChoices({ always = [], tasks = [], active = [], worked = [] }) {
+  const seen = new Set();
+  return [['Always shown', always], ['Your Trello tasks', tasks], ['Active cards', active], ['Also worked on this week', worked]]
+    .map(([label, list]) => ({
+      label,
+      cards: list.filter((c) => c.card && !seen.has(c.card) && seen.add(c.card)).sort((a, b) => byName(a.label, b.label)),
+    }))
+    .filter((g) => g.cards.length);
+}
+
 /** `count` cards from `pool`, picked at random but the same each time for the same day and pool. */
 export function pickCards(pool, count, seedText) {
   let h = 0x811c9dc5;

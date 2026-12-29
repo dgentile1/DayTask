@@ -622,8 +622,11 @@ li.sub .sub-title-btn { flex: 1; min-width: 0; }
 .timer-btn.sub-timer { padding: 0 7px; font-size: .74rem; margin-top: 2px; }
 li.sub .timer-btn { align-self: flex-start; }
 .time-row.time-sub { padding-left: 14px; }
-.time-assign { padding: 0 0 4px 14px; }
+.time-assign { min-width: 0; padding: 0 0 4px 14px; }
 .time-assign select { max-width: 100%; font-size: .85rem; color: var(--muted); background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); padding: 2px 6px; }
+.time-cards { font-size: .9rem; display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
+.time-card { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 1px 4px 1px 8px; border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
+.time-card .link { padding: 2px 6px; text-decoration: none; }
 .panel .time-split-count { display: block; font-size: .9rem; color: var(--ink); }
 .panel .time-split-count input { display: inline-block; width: 56px; margin: 0 4px; padding: 3px 6px; }
 .time-row.time-sub .time-title { color: var(--muted); }

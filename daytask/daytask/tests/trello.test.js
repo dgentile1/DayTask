@@ -2,7 +2,7 @@
 // on the card), and the `trello` Edge Function's call to Trello (against a fake Trello).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTrelloCardUrl, trelloCardUrl, fillFromCard, cardDaySeconds, formatHm, claudeTimePrompt, wholeHours, usDate, pickCards, shareHours, ACTIVE_LISTS } from '../web/js/integrations/trello/trello.js';
+import { parseTrelloCardUrl, trelloCardUrl, fillFromCard, cardDaySeconds, formatHm, claudeTimePrompt, wholeHours, usDate, pickCards, shareHours, cardChoices, ACTIVE_LISTS } from '../web/js/integrations/trello/trello.js';
 import { fetchCard, checkCardRef, fetchActiveCards, sameName } from '../supabase/functions/trello/trello.js';
 import { startTimer, stopTimer, setDayTotal, applyChanges } from '../web/js/core/timer.js';
 import { buildTodayView, scheduleState, normalizeSettings } from '../web/js/core/schedule.js';
@@ -330,6 +330,28 @@ test('Time tab card choices are kept in settings, tidied', () => {
   assert.equal(s.splitCards, 2);
   assert.equal(normalizeSettings({ splitCards: 40 }).splitCards, 10);
   assert.deepEqual(normalizeSettings({}).timeAssign, {});
+});
+
+test('Time tab card list: always shown, then your tasks, then active cards, each card once, A to Z', () => {
+  const c = (card, label) => ({ card, label });
+  const groups = cardChoices({
+    always: [c('KkKk0001', 'Meetings')],
+    tasks: [c('TtTt0002', 'Zebra'), c('TtTt0001', 'apple'), c('KkKk0001', 'Meetings'), c('TtTt0001', 'Apple again')],
+    active: [c('AaAa0001', 'Fix login'), c('TtTt0002', 'Zebra in Trello'), c('KkKk0001', 'Meetings')],
+    worked: [c('WwWw0001', 'Finished Tuesday'), c('AaAa0001', 'Fix login')],
+  });
+  assert.deepEqual(groups.map((g) => [g.label, g.cards.map((x) => x.label)]), [
+    ['Always shown', ['Meetings']], ['Your Trello tasks', ['apple', 'Zebra']],
+    ['Active cards', ['Fix login']], ['Also worked on this week', ['Finished Tuesday']],
+  ]);
+  assert.deepEqual(cardChoices({}), []);
+});
+
+test('cards always on the Time tab are kept in settings, tidied', () => {
+  const s = normalizeSettings({ timeCards: [{ card: 'CcCc1111', name: ' Team  meetings ' }, { card: 'CcCc1111', name: 'again' }, { card: 'bad!' }, null, { card: 'DdDd2222' }] });
+  assert.deepEqual(s.timeCards, [{ card: 'CcCc1111', name: 'Team meetings' }, { card: 'DdDd2222', name: 'Card DdDd2222' }]);
+  assert.deepEqual(normalizeSettings({ timeCards: 'x' }).timeCards, []);
+  assert.deepEqual(normalizeSettings({}).timeCards, []);
 });
 
 test('Copy for Claude: a timer still running today counts its time so far, and says so', () => {

@@ -40,6 +40,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   timeAssign: {},            // Time tab: where a task's time goes on a day, for Copy for Claude:
                              //   { 'YYYY-MM-DD': { taskId: 'split' | '<Trello card short link>' } }
   splitCards: 2,             // ...and how many random active cards a day's "split" time is shared between
+  timeCards: [],             // ...and the Trello cards always offered there: [{ card: '<short link>', name }]
 });
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -105,6 +106,7 @@ export function normalizeSettings(raw = {}) {
   s.noteCategories = normalizeNoteCategories(s.noteCategories);
   s.timeAssign = normalizeTimeAssign(s.timeAssign);
   s.splitCards = mins(s.splitCards, 1, 10, DEFAULT_SETTINGS.splitCards);
+  s.timeCards = normalizeTimeCards(s.timeCards);
   return s;
 }
 
@@ -123,6 +125,19 @@ function normalizeTimeAssign(raw) {
     if (Object.keys(out).length === 120) break;
   }
   return out;
+}
+
+/** The Trello cards always offered on the Time tab: valid cards only, each once, 50 at most. */
+export const MAX_TIME_CARDS = 50;
+function normalizeTimeCards(raw) {
+  const out = new Map();
+  for (const c of Array.isArray(raw) ? raw : []) {
+    const card = String(c?.card ?? '');
+    if (!/^([A-Za-z0-9]{8}|[0-9a-f]{24})$/.test(card) || out.has(card)) continue;
+    out.set(card, { card, name: String(c.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 500) || `Card ${card}` });
+    if (out.size === MAX_TIME_CARDS) break;
+  }
+  return [...out.values()];
 }
 
 // ---------------------------------------------------------------- your own lists (categories)
