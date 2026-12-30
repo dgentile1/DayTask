@@ -59,6 +59,38 @@ Action items
   assert.equal(r.items.filter((i) => !i.isMine).length, 2);
 });
 
+test('text under a bullet is its description, not another item', () => {
+  const list = (indent, gap = '') => `# Will's fork
+### Next Steps
+
+- **Schedule a three-way meeting with Will for Thursday morning (Derrick)**
+${gap}${indent}Align on what he's building, and redirect him toward future product development rather than 2.0
+- **Build Firefly Knowledge Bot to functional state for engineering (Derrick)**
+${gap}${indent}Focus on internal use only for now. Demo to David as a WIP.
+${indent}Loop in Marcus
+  - check the config
+
+---
+
+Chat with meeting transcript: https://example.com`;
+  for (const md of [list('  '), list(''), list('  ', '\n'), list('', '\n')]) {
+    const items = parseGranolaNotes(md, opts).items.filter((i) => !/^Chat with/.test(i.title));
+    assert.deepEqual(items.map((i) => [i.title, i.isMine]), [
+      ['Schedule a three-way meeting with Will for Thursday morning', true],
+      ['Build Firefly Knowledge Bot to functional state for engineering', true],
+    ]);
+    assert.equal(items[0].note, "From Granola: Will's fork\nAlign on what he's building, and redirect him toward future product development rather than 2.0");
+    assert.match(items[1].note, /^From Granola: Will's fork\nFocus on internal use only for now\. Demo to David as a WIP\.\nLoop in Marcus\n• check the config$/);
+  }
+});
+
+test('plain lines are still items when they name an owner or the list has no bullets', () => {
+  const titles = (body) => parseGranolaNotes(`## Action Items\n${body}`, opts).items.map((i) => [i.title, i.owner]);
+  assert.deepEqual(titles('- Derrick: Send quote\nMarcus to review it'), [['Send quote', 'Derrick'], ['Review it', 'Marcus']]);
+  assert.deepEqual(titles('Derrick: Send quote\nOrder parts'), [['Send quote', 'Derrick'], ['Order parts', null]]);
+  assert.deepEqual(titles('- Derrick: Send quote\n**Marcus**\n- Flash units'), [['Send quote', 'Derrick'], ['Flash units', 'Marcus']]);
+});
+
 test('no action section: only checkbox lines count', () => {
   const r = parseGranolaNotes(`Weekly sync\n- general chatter\n- [ ] Derrick to renew domain\n- [ ] Pick up parts`, opts);
   assert.equal(r.foundSection, false);

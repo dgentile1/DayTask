@@ -11,6 +11,8 @@
 //   - Derrick                         owner bullet with indented items
 //     - Order parts
 //       - ask about lead time         deeper bullets become the task's note
+//   - **Schedule a call (Derrick)**   plain text under a bullet is its description: also the note
+//     Agree on scope first.
 //   - [ ] open / [x] done checkboxes; #work / #home tags set the list
 import { addDays, onOrAfterWeekday, weekdayOf, ymdFromParts } from '../../core/dates.js';
 
@@ -18,6 +20,7 @@ const SECTION_RE = /^(action items?|action points?|next steps?|to-?dos?|todo lis
 const OTHER_SECTION_RE = /^(summary|overview|notes|key (points|takeaways|decisions)|decisions?|discussion( points)?|takeaways|attendees|participants|agenda|open questions|questions|risks|context|background|updates?|highlights)$/i;
 const BULLET_RE = /^(\s*)(?:[-*+•▪◦‣–]|\d+[.)])\s+(.*)$/;
 const HEADING_RE = /^(#{1,6})\s+(.*)$/;
+const RULE_RE = /^\s*([-*_])(\s*\1){2,}\s*$/;
 const NAME = "[A-Z][\\w.'’-]*(?:\\s+[A-Z][\\w.'’-]*)?";
 const NAMES = `${NAME}(?:\\s*(?:,|&|and|\\/)\\s*${NAME})*`;
 const NOT_OWNERS = new Set(['note', 'notes', 'follow', 'follow-up', 'followup', 'todo', 'to-do', 'action',
@@ -98,18 +101,29 @@ function parseSection(lines, checkboxOnly) {
   for (let k = 0; k < lines.length; k++) {
     const line = lines[k];
     if (!line.trim()) continue;
+    if (RULE_RE.test(line)) { current = null; itemIndent = null; continue; }
     const bullet = line.match(BULLET_RE);
 
     if (!bullet) {
+      const text = cleanInline(line);
+      if (current?.bullet && indentOf(line.match(/^\s*/)[0]) > itemIndent) {
+        current.noteLines.push(text);
+        continue;
+      }
       const h = asHeading(line);
-      const label = h ? h.text : cleanInline(line).replace(/:$/, '');
+      const label = h ? h.text : text.replace(/:$/, '');
       if (h || (isOwnerLabel(label) && !checkboxOnly)) {
         if (isOwnerLabel(label)) { groupOwner = label.replace(/^@/, ''); groupIndent = -1; }
         current = null; itemIndent = null;
         continue;
       }
-      const cb = stripCheckbox(cleanInline(line));
+      const cb = stripCheckbox(text);
       if (checkboxOnly && !cb.checkbox) continue;
+      // Copying can lose the indent. Text that names its own owner is still an item.
+      if (current?.bullet && !cb.checkbox && !extractOwner(text).owner) {
+        current.noteLines.push(text);
+        continue;
+      }
       current = { raw: cb.text, groupOwner, done: cb.done, noteLines: [] };
       itemIndent = 0;
       items.push(current);
@@ -123,7 +137,7 @@ function parseSection(lines, checkboxOnly) {
     if (groupIndent >= 0 && indent <= groupIndent) { groupOwner = null; groupIndent = -1; }
 
     if (current && itemIndent !== null && indent > itemIndent) {
-      if (cleaned) current.noteLines.push(cleaned);
+      if (cleaned) current.noteLines.push(`• ${cleaned}`);
       continue;
     }
 
@@ -137,7 +151,7 @@ function parseSection(lines, checkboxOnly) {
     }
 
     if (checkboxOnly && !cb.checkbox) { current = null; itemIndent = null; continue; }
-    current = { raw: cleaned, groupOwner, done: cb.done, noteLines: [] };
+    current = { raw: cleaned, groupOwner, done: cb.done, noteLines: [], bullet: true };
     itemIndent = indent;
     items.push(current);
   }
@@ -270,7 +284,7 @@ export function parseGranolaNotes(raw, opts) {
       const sharedWithOthers = isMine && owner && !aliases.some((a) => a.toLowerCase() === owner.toLowerCase());
       const noteParts = [`From Granola: ${meetingTitle}${opts.meetingDate ? ` (${opts.meetingDate})` : ''}`];
       if (sharedWithOthers) noteParts.push(`Assigned: ${owner}`);
-      for (const n of it.noteLines) noteParts.push(`• ${n}`);
+      noteParts.push(...it.noteLines);
 
       items.push({
         title,
