@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from settings_popups import settings_aware  # Settings fields live in popups
 
 WEB = os.path.join(HERE, '..', '..', 'web')
-db = {'tasks': [], 'user_settings': [], 'import_log': [], 'time_entries': [], 'meeting_notes': []}
+db = {'tasks': [], 'user_settings': [], 'import_log': [], 'time_entries': [], 'meeting_notes': [], 'checklists': []}
 pages = []
 
 def matches(row, f):

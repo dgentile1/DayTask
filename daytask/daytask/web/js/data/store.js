@@ -3,6 +3,7 @@ import { DAYTASK_CONFIG, configFor } from '../../config.js';
 import { siteFor } from './copy.js';
 import { normalizeSubtasks, sortSubtasks } from '../core/subtasks.js';
 import { normalizeRepeat } from '../core/daily.js';
+import { normalizeItems } from '../core/checklists.js';
 
 const sb = window.supabase.createClient(DAYTASK_CONFIG.supabaseUrl, DAYTASK_CONFIG.supabaseAnonKey, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: 'daytask.auth' },
@@ -224,7 +225,12 @@ export function subscribe(onChange, onStatus) {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'time_entries' }, onChange)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'meeting_notes' }, onChange)
     .subscribe((status) => onStatus(status === 'SUBSCRIBED'));
-  return () => sb.removeChannel(channel);
+  // On its own: a channel fails as a whole if one of its tables is missing, and until migration 015
+  // has been run that would stop live updates for tasks too.
+  const lists = sb.channel('daytask-checklists')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'checklists' }, onChange)
+    .subscribe(() => {});
+  return () => { sb.removeChannel(channel); sb.removeChannel(lists); };
 }
 
 // ---------------------------------------------------------------- time entries
@@ -248,6 +254,21 @@ export async function loadEntries(fromDay) {
 export async function insertEntry(entry) { check(await sb.from('time_entries').insert(entryRow(entry))); }
 export async function updateEntry(id, patch) { check(await sb.from('time_entries').update(entryRow(patch)).eq('id', id)); }
 export async function deleteEntry(id) { check(await sb.from('time_entries').delete().eq('id', id)); }
+
+// ---------------------------------------------------------------- checklists
+const CHECKLIST_MAP = { id: 'id', name: 'name', items: 'items', sortKey: 'sort_key', createdAt: 'created_at' };
+const checklistFromRow = (r) => ({ id: r.id, name: r.name, items: normalizeItems(r.items), sortKey: Number(r.sort_key) || 0, createdAt: r.created_at });
+function checklistRow(patch) {
+  const row = {};
+  for (const [k, v] of Object.entries(patch)) if (k in CHECKLIST_MAP) row[CHECKLIST_MAP[k]] = v;
+  return row;
+}
+export async function loadChecklists() {
+  return check(await sb.from('checklists').select(Object.values(CHECKLIST_MAP).join(','))).map(checklistFromRow);
+}
+export async function insertChecklist(list) { check(await sb.from('checklists').insert(checklistRow(list))); }
+export async function updateChecklist(id, patch) { check(await sb.from('checklists').update(checklistRow(patch)).eq('id', id)); }
+export async function deleteChecklist(id) { check(await sb.from('checklists').delete().eq('id', id)); }
 
 // ---------------------------------------------------------------- meeting notes
 // The list is loaded without the notes' text (it can be long); a note's text is fetched when it's opened.

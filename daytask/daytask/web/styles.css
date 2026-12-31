@@ -97,8 +97,9 @@ button { cursor: pointer; }
   border-bottom: 3px solid transparent;
 }
 .tabs button[aria-current="page"] { color: var(--ink); font-weight: 700; border-bottom-color: currentColor; }
-/* Six tabs: smaller labels on the narrowest windows and phones so none is cut off. */
-@media (max-width: 420px) { .tabs button { flex: 1 1 auto; font-size: .85rem; padding: 10px 1px; } }
+/* Seven tabs: smaller labels on the narrowest windows and phones so none is cut off. */
+@media (max-width: 460px) { .tabs button { flex: 1 1 auto; font-size: .85rem; padding: 10px 1px; } }
+@media (max-width: 360px) { .tabs button { font-size: .75rem; padding: 11px 0; } }
 
 /* Add form */
 .add { padding: 12px 14px; background: var(--surface); border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
@@ -732,6 +733,38 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
 .cat-row .cat-tools button, .tab-row .cat-tools button { min-width: 32px; }
 .cat-add { display: flex; gap: 8px; }
 .cat-add input { flex: 1; min-width: 0; }
+
+/* Checklists tab */
+.ck { margin: 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.ck .empty { margin: 4px 0; }
+.ck-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ck-head h2 { margin: 0; font-size: 1.15rem; min-width: 0; overflow-wrap: anywhere; }
+.ck-head h3 { margin: 0; font-size: .9rem; color: var(--muted); }
+.ck-head .count { font-weight: 400; }
+.ck-head button { flex: none; }
+.ck-count {
+  flex: none; border: 1px solid var(--line); background: var(--paper); color: var(--muted); border-radius: 999px;
+  padding: 1px 9px; font-size: .8rem; font-weight: 400; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.ck-count.all-done { color: var(--home-text); border-color: var(--home-text); }
+.ck-list { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.ck-list li { background: var(--surface); } /* its own, for while it's dragged */
+.ck-list li:first-child { border-radius: var(--radius) var(--radius) 0 0; }
+.ck-list li:last-child { border-radius: 0 0 var(--radius) var(--radius); }
+.ck-list li:only-child { border-radius: var(--radius); }
+.ck-list li + li { border-top: 1px solid var(--line); }
+.ck-lists li, .ck-edit-items li { display: flex; align-items: center; gap: 8px; padding: 0 10px 0 6px; }
+.ck-open { flex: 1; min-width: 0; display: grid; gap: 1px; text-align: left; border: 0; background: none; padding: 11px 0; }
+.ck-name { font-weight: 700; overflow-wrap: anywhere; }
+.ck-left { color: var(--muted); font-size: .85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ck-item label { display: flex; align-items: flex-start; gap: 12px; padding: 11px 12px; cursor: pointer; } /* the whole row checks it */
+.ck-item .check { margin-top: 1px; padding: 0; }
+.ck-item span { min-width: 0; overflow-wrap: anywhere; }
+.ck-item.done span { text-decoration: line-through; color: var(--muted); }
+.ck-edit-items li { padding-top: 5px; padding-bottom: 5px; }
+.ck-edit-items input { flex: 1; min-width: 0; padding: 6px 8px; }
+.ck-rename { display: grid; gap: 3px; font-size: .85rem; color: var(--muted); }
+.ck-rename input { font-size: 1rem; color: var(--ink); }
 
 /* Days off and yearly holidays */
 .off-item {

@@ -157,8 +157,32 @@ alter table public.meeting_notes add column if not exists edited_summary text; -
 -- Trello cards (also migrations/014_trello_card.sql).
 alter table public.tasks add column if not exists trello_card text check (char_length(trello_card) <= 100); -- null = not linked
 
+-- Checklists: lists you keep and reuse (also migrations/015_checklists.sql).
+create table if not exists public.checklists (
+  id          uuid primary key default gen_random_uuid(),
+  user_id     uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  name        text not null check (char_length(name) between 1 and 80),
+  items       jsonb not null default '[]'::jsonb,         -- [{id, title, done}], in your order
+  sort_key    double precision not null default 0,
+  created_at  timestamptz not null default now(),
+  updated_at  timestamptz not null default now()
+);
+create index if not exists checklists_user on public.checklists (user_id, sort_key);
+
+drop trigger if exists checklists_touch on public.checklists;
+create trigger checklists_touch before update on public.checklists for each row execute function public.touch_updated_at();
+
+alter table public.checklists enable row level security;
+drop policy if exists own_checklists on public.checklists;
+create policy own_checklists on public.checklists for all
+  using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
+
+do $$ begin
+  alter publication supabase_realtime add table public.checklists;
+exception when duplicate_object then null; end $$;
+
 -- Let the signed-in user reach the tables. Newer Supabase projects don't do this on their own; on older
 -- ones it changes nothing. The policies above still limit each user to their own rows. Add new tables here.
 grant usage on schema public to authenticated;
 grant select, insert, update, delete on public.tasks, public.user_settings, public.import_log,
-  public.time_entries, public.meeting_notes to authenticated;
+  public.time_entries, public.meeting_notes, public.checklists to authenticated;

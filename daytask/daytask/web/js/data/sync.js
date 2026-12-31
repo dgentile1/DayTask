@@ -2,7 +2,7 @@
 // and sent to Supabase in order whenever there's a connection. Reads come from Supabase
 // when online, with unsent changes shown on top, and from the device cache when not.
 import * as store from './store.js';
-import { enqueue, applyOutbox, applyEntryOutbox, applyTableOutbox, isRetryable, isDuplicate } from '../core/outbox.js';
+import { enqueue, applyOutbox, applyEntryOutbox, applyTableOutbox, isRetryable, isPermanent, isDuplicate } from '../core/outbox.js';
 import { addDays } from '../core/dates.js';
 
 const HISTORY_DAYS = 63; // time entries kept on hand: 9 weeks
@@ -14,7 +14,7 @@ const RETRY_MS = 15000;
 const read = (k, fallback) => { try { return JSON.parse(localStorage.getItem(k)) ?? fallback; } catch { return fallback; } };
 const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { console.warn('Device storage full or unavailable', e); } };
 
-let cache = read(CACHE_KEY, null);     // { userId, tasks, settings, importFps, savedAt }
+let cache = read(CACHE_KEY, null);     // { userId, tasks, settings, entries, checklists, importFps, savedAt }
 let outbox = read(OUTBOX_KEY, []);
 let sending = null;                    // opId being sent right now
 let seq = 0;                           // bumps whenever an op reaches the server
@@ -47,28 +47,47 @@ const uuid = () => globalThis.crypto?.randomUUID?.()
 // ---------------------------------------------------------------- reads
 
 /**
- * Tasks (open + completed today) and settings.
- * Returns { tasks, settings, fromCache }. Throws only when offline with nothing cached.
+ * Tasks (open + completed today), settings, time entries and checklists.
+ * Returns { tasks, settings, entries, checklists, checklistsError, fromCache }. checklists is null when
+ * they can't be used: their table isn't there, or this device is offline and has never loaded them.
+ * Throws only when offline with nothing cached.
  */
 export async function loadAll(today) {
   try {
     const [settings, tasks] = [await store.loadSettings(), await store.loadTasks(today)];
-    const entries = await store.loadEntries(addDays(today, -HISTORY_DAYS));
+    const [entries, lists] = await Promise.all([store.loadEntries(addDays(today, -HISTORY_DAYS)), readChecklists()]);
     markReachable(true);
     const merged = applyOutbox(tasks, settings, outbox);
     flush(); // we're online: send anything waiting
-    return { ...merged, entries: applyEntryOutbox(entries, outbox), fromCache: false };
+    return { ...merged, entries: applyEntryOutbox(entries, outbox), ...withUnsentChecklists(lists), fromCache: false };
   } catch (err) {
     if (!cache || !isRetryable(err)) throw err;
     markReachable(false);
     const tasks = cache.tasks.filter((t) => !t.completedAt || t.completedOn === today);
-    return { ...applyOutbox(tasks, cache.settings, outbox), entries: applyEntryOutbox(cache.entries || [], outbox), fromCache: true };
+    return {
+      ...applyOutbox(tasks, cache.settings, outbox), entries: applyEntryOutbox(cache.entries || [], outbox),
+      ...withUnsentChecklists({ checklists: cache.checklists ?? null, checklistsError: null }), fromCache: true,
+    };
   }
 }
 
+/** A database without the checklists table (migration 015 not run yet) mustn't stop your tasks from loading. */
+async function readChecklists() {
+  try {
+    return { checklists: await store.loadChecklists(), checklistsError: null };
+  } catch (err) {
+    if (err.code === 'PGRST205' || err.code === '42P01') return { checklists: null, checklistsError: 'setup' };
+    if (isPermanent(err)) return { checklists: null, checklistsError: err.message };
+    throw err;
+  }
+}
+const withUnsentChecklists = ({ checklists, checklistsError }) => ({
+  checklists: checklists && applyTableOutbox(checklists, outbox, 'checklists'), checklistsError,
+});
+
 /** Keep the device copy current. Called by the app after every load and change. */
-export function snapshot(userId, tasks, settings, entries = cache?.entries ?? []) {
-  cache = { userId, tasks, settings, entries, importFps: cache?.importFps ?? [], savedAt: new Date().toISOString() };
+export function snapshot(userId, tasks, settings, entries = cache?.entries ?? [], checklists = cache?.checklists ?? null) {
+  cache = { userId, tasks, settings, entries, checklists, importFps: cache?.importFps ?? [], savedAt: new Date().toISOString() };
   write(CACHE_KEY, cache);
 }
 
@@ -107,6 +126,9 @@ export function deleteTask(id) { queue({ kind: 'delete', taskId: id }); }
 export function insertEntry(entry) { queue({ kind: 'insert', table: 'time_entries', taskId: entry.id, row: entry }); }
 export function updateEntry(id, patch) { queue({ kind: 'update', table: 'time_entries', taskId: id, patch }); }
 export function deleteEntry(id) { queue({ kind: 'delete', table: 'time_entries', taskId: id }); }
+export function insertChecklist(list) { queue({ kind: 'insert', table: 'checklists', taskId: list.id, row: list }); }
+export function updateChecklist(id, patch) { queue({ kind: 'update', table: 'checklists', taskId: id, patch }); }
+export function deleteChecklist(id) { queue({ kind: 'delete', table: 'checklists', taskId: id }); }
 export function saveSettings(settings) { queue({ kind: 'settings', settings }); }
 /** Your own changes to a meeting note (its category, removing it). Granola's own content is saved by saveGranolaNotes. */
 export function updateNote(id, patch) { queue({ kind: 'update', table: 'meeting_notes', taskId: id, patch }); }
@@ -176,6 +198,12 @@ async function send(op) {
     if (op.kind === 'insert') { try { await store.insertEntry(op.row); } catch (err) { if (!isDuplicate(err)) throw err; } }
     else if (op.kind === 'update') await store.updateEntry(op.taskId, op.patch);
     else if (op.kind === 'delete') await store.deleteEntry(op.taskId);
+    return;
+  }
+  if (op.table === 'checklists') {
+    if (op.kind === 'insert') { try { await store.insertChecklist(op.row); } catch (err) { if (!isDuplicate(err)) throw err; } }
+    else if (op.kind === 'update') await store.updateChecklist(op.taskId, op.patch);
+    else if (op.kind === 'delete') await store.deleteChecklist(op.taskId);
     return;
   }
   switch (op.kind) {

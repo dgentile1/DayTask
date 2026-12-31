@@ -10,6 +10,7 @@ export const TABLES = [
   { name: 'tasks', key: 'id' },
   { name: 'time_entries', key: 'id' },
   { name: 'meeting_notes', key: 'id' },
+  { name: 'checklists', key: 'id' },
   { name: 'import_log', key: 'fingerprint' },
 ];
 const BATCH = 200;

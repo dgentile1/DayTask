@@ -11,7 +11,7 @@ from settings_popups import settings_aware  # Settings fields live in popups
 WEB = os.path.join(HERE, '..', '..', 'web')
 # Lists are picked with buttons here (the search box is the default: Settings > Lists > Picking a list).
 db = {'tasks': [], 'user_settings': [{'user_id': 'u1', 'settings': {'listPicker': {'add': 'buttons', 'classify': 'buttons', 'editor': 'buttons'}}}],
-      'import_log': [], 'time_entries': []}
+      'import_log': [], 'time_entries': [], 'checklists': []}
 pages = []
 
 def matches(row, f):

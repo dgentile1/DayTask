@@ -25,7 +25,7 @@ class Quiet(SimpleHTTPRequestHandler):
 server = ThreadingHTTPServer(('127.0.0.1', PORT), functools.partial(Quiet, directory=SITE))
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
-db = {'tasks': [], 'user_settings': [], 'import_log': [], 'time_entries': []}
+db = {'tasks': [], 'user_settings': [], 'import_log': [], 'time_entries': [], 'checklists': []}
 state = {'version': 0}
 
 def matches(row, f):
