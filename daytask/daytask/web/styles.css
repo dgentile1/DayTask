@@ -754,6 +754,7 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
 .ck-list li:only-child { border-radius: var(--radius); }
 .ck-list li + li { border-top: 1px solid var(--line); }
 .ck-edit-row { display: flex; align-items: center; gap: 8px; padding: 0 10px 0 6px; }
+.ck-list-head { flex-wrap: wrap; gap: 4px 14px; } /* on a phone the links go under the name */
 .ck-head-tools, .ck-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .ck-tools { justify-content: space-between; }
 .ck-label-edit { display: grid; gap: 8px; }
@@ -770,9 +771,10 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
 .ck-card ul { list-style: none; margin: 0; padding: 0; }
 .ck-card-head { display: flex; align-items: center; gap: 6px; padding: 0 10px 0 6px; }
 .ck-open { flex: 1; min-width: 0; text-align: left; border: 0; background: none; padding: 11px 0 8px; font-weight: 700; overflow-wrap: anywhere; }
-.ck-card .ck-item label { padding: 6px 12px; gap: 10px; }
-.ck-card .ck-under-row label { padding-left: 36px; }
-.ck-holder-row label span { font-weight: 700; }
+.ck-card .ck-tick { padding: 6px 10px 6px 12px; }
+.ck-card .ck-text { padding: 5px 0; }
+.ck-card .ck-depth-2 { padding-left: 24px; }
+.ck-card .ck-depth-3 { padding-left: 48px; }
 .ck-card-note { margin: 0; padding: 2px 12px 6px; color: var(--muted); font-size: .9rem; }
 .ck-card-more { display: block; width: 100%; border: 0; background: none; padding: 6px 12px; text-align: left; color: var(--muted); font-size: .88rem; }
 .ck-card-more:hover { color: var(--ink); text-decoration: underline; }
@@ -784,18 +786,32 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
 .ck-pick label span { min-width: 0; overflow-wrap: anywhere; }
 .ck-pick small { display: block; color: var(--muted); font-size: .82rem; }
 .ck-pick input[type=text] { margin: 6px 0 2px; }
-.ck-item label { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 12px; padding: 11px 12px; cursor: pointer; } /* the whole row checks it */
-.ck-item .check { margin-top: 1px; padding: 0; }
-.ck-item label span { min-width: 0; overflow-wrap: anywhere; }
-.ck-item.done label span { text-decoration: line-through; color: var(--muted); }
+/* An item's line: the box checks it, its name opens it for changes, × deletes it */
+.ck-row { display: flex; align-items: center; gap: 4px; padding-right: 6px; }
+.ck-tick { flex: none; align-self: stretch; display: flex; align-items: flex-start; padding: 11px 12px; cursor: pointer; } /* easy to hit */
+.ck-tick .check { margin-top: 1px; padding: 0; cursor: pointer; }
+.ck-text { flex: 1; min-width: 0; align-self: stretch; border: 0; background: none; padding: 10px 0; text-align: left; overflow-wrap: anywhere; cursor: text; }
+.ck-qty { color: var(--muted); font-weight: 700; white-space: nowrap; }
+.ck-item.done > .ck-row .ck-text { text-decoration: line-through; color: var(--muted); }
+.ck-x { flex: none; width: 32px; height: 32px; border: 0; border-radius: var(--radius); background: none; color: var(--muted); padding: 0; font-size: 1.2rem; line-height: 1; }
+.ck-x:hover { background: var(--paper); color: var(--danger); }
+.ck-editor { flex-wrap: wrap; gap: 8px; padding: 8px 10px; background: var(--paper); }
+.ck-editor input { min-width: 0; padding: 7px 9px; }
+.ck-editor [data-ck-item-title] { flex: 1 1 100%; }
+.ck-editor button:not(.ck-step) { padding: 6px 10px; }
+.ck-editor .primary { margin-left: auto; }
+.ck-card .ck-item:has(> .ck-editor) { padding-left: 0; } /* the card's whole width */
+.ck-steps { display: inline-flex; align-items: stretch; gap: 4px; }
+.ck-steps input { width: 46px; text-align: center; }
+.ck-step { width: 34px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); padding: 0; font-size: 1.15rem; line-height: 1; }
 /* Items under an item: set in, with a line down the side */
-.ck-row { display: flex; align-items: center; gap: 8px; padding-right: 8px; }
-.ck-row label { align-self: stretch; }
-.ck-holder > .ck-row label span, .ck-part { font-weight: 700; }
+.ck-holder > .ck-row .ck-text, .ck-part { font-weight: 700; }
 .ck-part { padding: 10px 12px 4px; color: var(--muted); font-size: .9rem; }
 .ck-list .ck-sub { list-style: none; margin: 0 0 6px 21px; padding: 0 0 0 6px; border-left: 2px solid var(--line); }
+.ck-list .ck-sub .ck-sub { margin-bottom: 2px; }
 .ck-list .ck-sub li, .ck-list .ck-sub li + li { border: 0; border-radius: 0; }
-.ck-sub .ck-item label { padding-top: 7px; padding-bottom: 7px; }
+.ck-sub .ck-tick { padding-top: 7px; padding-bottom: 7px; }
+.ck-sub .ck-text { padding: 6px 0; }
 .ck-plus {
   flex: none; width: 34px; height: 34px; border: 0; border-radius: var(--radius); background: none; color: var(--muted);
   padding: 0; font-size: 1.3rem; line-height: 1;

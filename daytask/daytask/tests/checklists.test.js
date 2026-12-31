@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  normalizeItems, addItem, setItemDone, setItemsDone, renameItem, removeItem, restoreItems, arrangeItems,
+  normalizeItems, addItem, setItemDone, setItemsDone, editItem, itemsUnder, cleanQty, removeItem, restoreItems, arrangeItems,
   placeOf, copyItems, listSources, itemTree, canIndent, indentItem, outdentItem, openItems, doneItems, cleanName, nextSortKey, bySortKey, MAX_ITEMS, MAX_ITEM, MAX_NAME,
 } from '../web/js/core/checklists.js';
 import { enqueue, applyTableOutbox } from '../web/js/core/outbox.js';
@@ -48,10 +48,10 @@ test('Uncheck all, and Undo only re-checks the ones it unchecked', () => {
   assert.deepEqual(show(setItemsDone(later, ids, true)), ['*socks', 'shirts', '*charger', 'hat']);
 });
 
-test('rename, remove, undo a removal, reorder', () => {
+test('edit, remove, undo a removal, reorder', () => {
   const list = items('a', '*b', 'c');
-  assert.deepEqual(show(renameItem(list, 'b', ' bee ')), ['a', '*bee', 'c']);
-  assert.equal(renameItem(list, 'b', '  '), list);
+  assert.deepEqual(show(editItem(list, 'b', { title: ' bee ' })), ['a', '*bee', 'c']);
+  assert.equal(editItem(list, 'b', { title: '  ' }), list);
   const { items: gone, removed } = removeItem(list, 'b');
   assert.deepEqual(show(gone), ['a', 'c']);
   assert.deepEqual(show(restoreItems(gone, removed)), ['a', '*b', 'c']);
@@ -108,14 +108,13 @@ test('adding under an item', () => {
   assert.deepEqual(showTree(r.items), ['Clothes: socks', 'Bag: charger']);
 });
 
-test('moving items under others and back out, one level deep', () => {
+test('moving items under others and back out', () => {
   const list = nested('Clothes', 'socks', 'Bag: charger', 'hat');
   assert.deepEqual(showTree(indentItem(list, 'socks')), ['Clothes: socks', 'Bag: charger', 'hat']);
   assert.deepEqual(showTree(indentItem(list, 'hat')), ['Clothes', 'socks', 'Bag: charger, hat']);
   assert.equal(canIndent(list, 'Clothes'), false, 'nothing above it');
-  assert.equal(canIndent(list, 'Bag'), false, 'it holds others');
-  assert.equal(canIndent(list, 'charger'), false, 'already under one');
-  assert.equal(indentItem(list, 'Bag'), list);
+  assert.equal(canIndent(list, 'charger'), false, 'nothing above it in Bag');
+  assert.equal(indentItem(list, 'charger'), list);
   assert.deepEqual(showTree(outdentItem(nested('Clothes: socks, shirts', 'hat'), 'socks')), ['Clothes: shirts', 'socks', 'hat']);
   assert.deepEqual(showTree(arrangeItems(list, [{ id: 'Bag' }, { id: 'hat', parent: 'Bag' }, { id: 'charger' }, { id: 'Clothes' }])),
     ['Bag: hat', 'charger', 'Clothes', 'socks']);
@@ -131,10 +130,67 @@ test('deleting an item takes the ones under it, and Undo brings them all back', 
   assert.deepEqual(restoreItems(one.items, one.removed), list);
 });
 
-test('items under one that is missing, or under one that is itself under another, are kept', () => {
+test('items under one that is missing, or under themselves, are kept', () => {
   const list = normalizeItems([{ id: 'a', title: 'a', parent: 'gone' }, { id: 'b', title: 'b', parent: 'b' }, { id: 'c', title: 'c' },
-    { id: 'd', title: 'd', parent: 'c' }, { id: 'e', title: 'e', parent: 'd' }]);
-  assert.deepEqual(showTree(list), ['a', 'b', 'c: d', 'e']);
+    { id: 'd', title: 'd', parent: 'c' }, { id: 'x', title: 'x', parent: 'y' }, { id: 'y', title: 'y', parent: 'x' }]);
+  assert.deepEqual(showTree(list), ['a', 'b', 'c: d', 'x', 'y']);
+});
+
+// Written with two spaces a level, as they'd look on the page.
+const deep = (...rows) => {
+  const path = [];
+  return normalizeItems(rows.map((r) => {
+    const at = r.search(/\S/) / 2;
+    const [i] = items(r.trim());
+    path[at] = i.id;
+    return { ...i, ...(at ? { parent: path[at - 1] } : {}) };
+  }));
+};
+const showDeep = (tree, at = 0) => tree.flatMap((t) => ['  '.repeat(at) + (t.done ? '*' : '') + t.title, ...showDeep(t.items, at + 1)]);
+const shown = (list) => showDeep(itemTree(list));
+
+test('three levels: checks go all the way down and up, and only the innermost items count', () => {
+  const list = deep('Clothes', '  Cold', '    gloves', '    hat', '  socks', 'Passport');
+  assert.deepEqual(itemsUnder(list, 'Clothes').map((i) => i.id), ['Cold', 'gloves', 'hat', 'socks']);
+  assert.deepEqual(show(openItems(list)), ['gloves', 'hat', 'socks', 'Passport']);
+  const all = setItemDone(list, 'Clothes', true);
+  assert.deepEqual(shown(all), ['*Clothes', '  *Cold', '    *gloves', '    *hat', '  *socks', 'Passport']);
+  assert.deepEqual(shown(setItemDone(all, 'hat', false)), ['Clothes', '  Cold', '    *gloves', '    hat', '  *socks', 'Passport']);
+  assert.deepEqual(shown(addItem(all, 'scarf', 'Cold').items).slice(0, 5), ['Clothes', '  Cold', '    *gloves', '    *hat', '    scarf']);
+  const { items: left, removed } = removeItem(list, 'Cold');
+  assert.deepEqual(shown(left), ['Clothes', '  socks', 'Passport']);
+  assert.deepEqual(restoreItems(left, removed), list);
+  const copy = copyItems(list);
+  assert.deepEqual(shown(copy), shown(list));
+  assert.deepEqual(listSources([{ id: 'p', name: 'Packing', items: list }]).map((s) => [s.name, shown(s.items)[0]]),
+    [['Packing', 'Clothes'], ['Clothes', 'Cold'], ['Cold', 'gloves']]);
+});
+
+test('three levels: moving in and out, and never a fourth', () => {
+  const list = deep('Clothes', '  Cold', '    gloves', '  hat', 'Bag', '  charger');
+  assert.deepEqual(shown(indentItem(list, 'hat')), ['Clothes', '  Cold', '    gloves', '    hat', 'Bag', '  charger']);
+  assert.deepEqual(shown(indentItem(list, 'Bag')), ['Clothes', '  Cold', '    gloves', '  hat', '  Bag', '    charger']);
+  assert.equal(canIndent(deep('a', 'b', '  c', '    d'), 'b'), false, 'd would be a fourth level');
+  assert.deepEqual(shown(outdentItem(list, 'gloves')), ['Clothes', '  Cold', '  gloves', '  hat', 'Bag', '  charger']);
+  assert.deepEqual(shown(outdentItem(list, 'Cold')), ['Clothes', '  hat', 'Cold', '  gloves', 'Bag', '  charger']);
+  assert.deepEqual(shown(deep('a', '  b', '    c', '      d', '        e')), ['a', '  b', '    c', '    d', '    e'], 'too deep: as far in as it can go');
+});
+
+test('quantities: typed with the name, changed, cleared, and kept in copies', () => {
+  let r = addItem([], 'Socks x5');
+  assert.deepEqual([r.item.title, r.item.qty], ['Socks', 5]);
+  r = addItem(r.items, 'socks ×3');
+  assert.deepEqual([r.result, r.item.qty, r.items.length], ['already', 3, 1]);
+  assert.equal(addItem(r.items, 'socks').item.qty, 3, 'no number: the old one stays');
+  const again = addItem(setItemDone(r.items, r.item.id, true), 'socks x2');
+  assert.deepEqual([again.result, again.item.qty, again.item.done], ['unchecked', 2, false]);
+  for (const name of ['Board 2 x 4', 'x5', '7 x3', 'Socks x0', 'Chex5']) assert.deepEqual([addItem([], name).item.title, addItem([], name).item.qty], [name, undefined]);
+  assert.equal(copyItems(r.items)[0].qty, 3);
+  assert.equal(normalizeItems([{ title: 'a', qty: 4 }])[0].qty, 4);
+  const id = r.item.id;
+  assert.equal('qty' in editItem(r.items, id, { qty: '' })[0], false);
+  assert.equal(editItem(r.items, id, { title: 'Socks', qty: '3' }), r.items, 'nothing changed: nothing to save');
+  assert.deepEqual([0, 1, 'x', -2, null, 2.4, '12', 5000].map(cleanQty), [null, null, null, null, null, 2, 12, 999]);
 });
 
 test('a copy is its own list: same items and nesting, new ids, nothing checked, the original untouched', () => {
