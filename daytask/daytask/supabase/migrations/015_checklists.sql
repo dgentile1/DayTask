@@ -4,7 +4,7 @@ create table if not exists public.checklists (
   id          uuid primary key default gen_random_uuid(),
   user_id     uuid not null default auth.uid() references auth.users(id) on delete cascade,
   name        text not null check (char_length(name) between 1 and 80),
-  items       jsonb not null default '[]'::jsonb,         -- [{id, title, done}], in your order
+  items       jsonb not null default '[]'::jsonb,         -- [{id, title, done, parent?}], in your order
   sort_key    double precision not null default 0,
   created_at  timestamptz not null default now(),
   updated_at  timestamptz not null default now()

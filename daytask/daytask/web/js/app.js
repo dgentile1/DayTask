@@ -81,6 +81,8 @@ const state = {
   checklistOpen: null,   // id of the one being looked at
   checklistEdit: false,  // renaming, reordering and deleting in it
   checklistDraft: '',    // half-typed new item or new checklist: a redraw keeps it
+  checklistUnder: null,  // id of the item whose "add under it" box is open
+  checklistUnderDraft: '',
   skylightBusy: false,
   skylightResult: null, // { added, skipped, warnings, people, lists } from the last Skylight pull
   skylightError: null,  // last Skylight pull's error, shown in a red box above the due-soon list until closed
@@ -3250,6 +3252,10 @@ function wireView() {
       case 'ck-back': openChecklist(null); break;
       case 'ck-edit': state.checklistEdit = !state.checklistEdit; render({ force: true }); break;
       case 'ck-add': addChecklistItem(); break;
+      case 'ck-under': toggleUnder(btn.dataset.ck); break;
+      case 'ck-under-add': addChecklistItem(state.checklistUnder); break;
+      case 'ck-indent': moveChecklistItem(btn, ck.indentItem); break;
+      case 'ck-outdent': moveChecklistItem(btn, ck.outdentItem); break;
       case 'ck-uncheck-all': uncheckAll(); break;
       case 'ck-item-delete': deleteChecklistItem(btn.closest('[data-ck-item]').dataset.ckItem); break;
       case 'ck-delete': deleteChecklist(); break;
@@ -3376,6 +3382,10 @@ function wireView() {
     if (e.target.matches('input[data-time-add-input]') && e.key === 'Enter') { e.preventDefault(); saveTimeAdd(); }
     if (e.target.matches('input[data-notecat-new]') && e.key === 'Enter') { e.preventDefault(); addCategory(e.target); }
     if (e.target.matches('input[data-ck-new]') && e.key === 'Enter') { e.preventDefault(); if (openList()) addChecklistItem(); else addChecklist(); }
+    if (e.target.matches('input[data-ck-under]')) {
+      if (e.key === 'Enter') { e.preventDefault(); addChecklistItem(state.checklistUnder); }
+      if (e.key === 'Escape') toggleUnder(state.checklistUnder);
+    }
     if (e.target.matches('input[data-ck-title], input[data-ck-name]') && e.key === 'Enter') { e.preventDefault(); e.target.blur(); } // blur saves it
     if (e.target.matches('textarea[data-note-edit]') && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveNoteEdit(); }
     if (e.target.matches('input[data-notecat-name]') && e.key === 'Enter') { e.preventDefault(); e.target.blur(); }
@@ -3424,6 +3434,7 @@ function wireView() {
     if (k) state.importDraft[k] = e.target.value;
     if (e.target.matches('input[data-notes-query]')) onNotesSearch(e.target.value);
     if (e.target.matches('input[data-ck-new]')) state.checklistDraft = e.target.value;
+    if (e.target.matches('input[data-ck-under]')) state.checklistUnderDraft = e.target.value;
     if (e.target.matches('textarea[data-note-edit]') && state.noteEdit) state.noteEdit.text = e.target.value; // a redraw keeps the draft
   });
 
@@ -3696,6 +3707,7 @@ function addSubtaskFromInput(input) {
 // ---------------------------------------------------------------- Checklists tab
 // Lists you keep and reuse. Checking an item off moves it to Checked; it stays there until you uncheck
 // it (or Uncheck all). They have nothing to do with tasks: no dates, timers or reminders.
+const CHECKLIST_CLOSED = { checklistOpen: null, checklistEdit: false, checklistDraft: '', checklistUnder: null, checklistUnderDraft: '' };
 const openList = () => (state.checklists || []).find((l) => l.id === state.checklistOpen) || null;
 
 function checklistsHtml() {
@@ -3715,8 +3727,8 @@ const checklistAddHtml = (act, label, max) => `<div class="cat-add">
     <button type="button" class="primary" data-act="${act}">Add</button>
   </div>`;
 const checklistCount = (list) => {
-  const done = ck.doneItems(list.items).length;
-  return `<span class="ck-count${done && done === list.items.length ? ' all-done' : ''}" aria-label="${done} of ${list.items.length} checked">${done}/${list.items.length}</span>`;
+  const done = ck.doneItems(list.items).length, all = ck.countedItems(list.items).length;
+  return `<span class="ck-count${done && done === all ? ' all-done' : ''}" aria-label="${done} of ${all} checked">${done}/${all}</span>`;
 };
 
 function allChecklistsHtml() {
@@ -3737,37 +3749,61 @@ function allChecklistsHtml() {
 }
 
 function checklistHtml(list) {
-  const row = (i) => `<li class="ck-item${i.done ? ' done' : ''}"><label>
-      <input type="checkbox" class="check" data-ck-done="${esc(i.id)}" ${i.done ? 'checked' : ''}><span>${esc(i.title)}</span>
-    </label></li>`;
-  const open = ck.openItems(list.items), done = ck.doneItems(list.items);
+  const box = (i, label, more = '') => `<label${more}><input type="checkbox" class="check" data-ck-done="${esc(i.id)}" ${i.done ? 'checked' : ''}><span>${label}</span></label>`;
+  // "+" adds under an item. A checked item without any gets none: uncheck it first.
+  const plus = (t) => `<button type="button" class="ck-plus" data-act="ck-under" data-ck="${esc(t.id)}" aria-expanded="${state.checklistUnder === t.id}" aria-label="Add items under ${esc(t.title)}" title="Add items under ${esc(t.title)}">+</button>`;
+  const underBox = (t) => (state.checklistUnder !== t.id ? '' : `<div class="cat-add ck-under">
+      <input type="text" data-ck-under value="${esc(state.checklistUnderDraft)}" maxlength="${ck.MAX_ITEM}" placeholder="Add under ${esc(t.title)}" aria-label="Add under ${esc(t.title)}" autocomplete="off">
+      <button type="button" class="primary" data-act="ck-under-add">Add</button>
+    </div>`);
+  const under = (items) => (items.length ? `<ul class="ck-sub">${items.map((i) => `<li class="ck-item${i.done ? ' done' : ''}">${box(i, esc(i.title))}</li>`).join('')}</ul>` : '');
+  const row = (t, items) => `<li class="ck-item${t.done ? ' done' : ''}${t.items.length ? ' ck-holder' : ''}">
+      <div class="ck-row">${box(t, esc(t.title))}${t.items.length ? checklistCount(t) : ''}${t.done && !t.items.length ? '' : plus(t)}</div>
+      ${under(items)}${underBox(t)}</li>`;
+  const tree = ck.itemTree(list.items);
+  const open = tree.filter((t) => !t.done).map((t) => row(t, t.items.filter((i) => !i.done)));
+  // An item with some of the ones under it checked is in both groups; here its name is only a heading.
+  const done = tree.map((t) => {
+    if (t.done) return row(t, t.items);
+    const checked = t.items.filter((i) => i.done);
+    return checked.length ? `<li class="ck-item"><div class="ck-part">${esc(t.title)}</div>${under(checked)}</li>` : '';
+  }).filter(Boolean);
   return `<div class="ck">
     <div><button type="button" class="link" data-act="ck-back">‹ All checklists</button></div>
     <div class="ck-head"><h2>${esc(list.name)} ${checklistCount(list)}</h2><button type="button" class="link" data-act="ck-edit">Edit</button></div>
     ${checklistAddHtml('ck-add', 'Add an item', ck.MAX_ITEM)}
-    ${open.length ? `<ul class="ck-list" data-ck-group="open">${open.map(row).join('')}</ul>`
+    ${open.length ? `<ul class="ck-list" data-ck-group="open">${open.join('')}</ul>`
       : `<p class="empty">${done.length ? 'Everything is checked. Uncheck all to use the list again.' : 'Nothing on this list yet.'}</p>`}
-    ${done.length ? `<div class="ck-head"><h3>Checked <span class="count">${done.length}</span></h3><button type="button" class="plain" data-act="ck-uncheck-all">Uncheck all</button></div>
-    <ul class="ck-list" data-ck-group="done">${done.map(row).join('')}</ul>` : ''}
+    ${done.length ? `<div class="ck-head"><h3>Checked <span class="count">${ck.doneItems(list.items).length}</span></h3><button type="button" class="plain" data-act="ck-uncheck-all">Uncheck all</button></div>
+    <ul class="ck-list" data-ck-group="done">${done.join('')}</ul>` : ''}
   </div>`;
 }
 
 function checklistEditHtml(list) {
+  const row = (i, move) => `<div class="ck-edit-row">
+        <span class="drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span>
+        <input type="text" data-ck-title value="${esc(i.title)}" maxlength="${ck.MAX_ITEM}" aria-label="Item" autocomplete="off">
+        ${move}
+        <button type="button" class="icon-btn danger-text" data-act="ck-item-delete" aria-label="Delete ${esc(i.title)}" title="Delete this item${i.items?.length ? ' and the ones under it' : ''}">×</button>
+      </div>`;
+  const move = (i, act, arrow, label) => `<button type="button" class="icon-btn" data-act="${act}" aria-label="${esc(i.title)}: ${esc(label)}" title="${esc(label)}">${arrow}</button>`;
+  const tree = ck.itemTree(list.items);
   return `<div class="ck">
     <div class="ck-head"><h2>Edit checklist</h2><button type="button" class="primary" data-act="ck-edit">Done</button></div>
     <label class="ck-rename">Name<input type="text" data-ck-name value="${esc(list.name)}" maxlength="${ck.MAX_NAME}" autocomplete="off"></label>
-    ${list.items.length ? `<ul class="ck-list ck-edit-items">${list.items.map((i) => `<li data-ck-item="${esc(i.id)}">
-        <span class="drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span>
-        <input type="text" data-ck-title value="${esc(i.title)}" maxlength="${ck.MAX_ITEM}" aria-label="Item" autocomplete="off">
-        <button type="button" class="icon-btn danger-text" data-act="ck-item-delete" aria-label="Delete ${esc(i.title)}" title="Delete this item">×</button>
-      </li>`).join('')}</ul>` : ''}
+    ${tree.length ? `<ul class="ck-list ck-edit-items">${tree.map((t, at) => `<li data-ck-item="${esc(t.id)}">
+      ${row(t, ck.canIndent(list.items, t.id) ? move(t, 'ck-indent', '→', `Put under ${tree[at - 1].title}`) : '')}
+      ${t.items.length ? `<ul class="ck-sub">${t.items.map((i) => `<li data-ck-item="${esc(i.id)}">${row(i, move(i, 'ck-outdent', '←', `Take out from under ${t.title}`))}</li>`).join('')}</ul>` : ''}
+    </li>`).join('')}</ul>
+    <p class="hint">Drag to reorder. → puts an item under the one above it, ← takes it back out.</p>` : ''}
     <div><button type="button" class="danger" data-act="ck-delete">Delete checklist</button></div>
   </div>`;
 }
 
-/** Redraw right away, keeping the cursor in the Add box if that's where it is. */
+/** Redraw right away, keeping the cursor in an Add box if that's where it is. */
 function redrawChecklists() {
-  if (document.activeElement?.matches('input[data-ck-new]')) focusAfterRender = 'input[data-ck-new]';
+  const box = ['input[data-ck-new]', 'input[data-ck-under]'].find((sel) => document.activeElement?.matches(sel));
+  if (box) focusAfterRender = box;
   render({ force: true });
 }
 /** Change a checklist's items here and on the server. False if there was nothing to change. */
@@ -3781,7 +3817,7 @@ function changeItems(listId, fn) {
 }
 
 function openChecklist(id) {
-  Object.assign(state, { checklistOpen: id, checklistEdit: false, checklistDraft: '' });
+  Object.assign(state, CHECKLIST_CLOSED, { checklistOpen: id });
   render({ force: true });
   window.scrollTo(0, 0);
 }
@@ -3810,30 +3846,51 @@ function deleteChecklist() {
   openChecklist(null);
 }
 
-function addChecklistItem() {
+/** Add what's typed in the Add box, or (parent) in the box under an item. */
+function addChecklistItem(parent = null) {
   const list = openList();
   if (!list) return;
-  const { items, result, item } = ck.addItem(list.items, state.checklistDraft);
-  focusAfterRender = 'input[data-ck-new]'; // ready for the next one
+  const draft = parent ? 'checklistUnderDraft' : 'checklistDraft';
+  const { items, result, item } = ck.addItem(list.items, state[draft], parent);
+  focusAfterRender = parent ? 'input[data-ck-under]' : 'input[data-ck-new]'; // ready for the next one
   if (result === 'full') toast(`A checklist holds ${ck.MAX_ITEMS} items at most.`);
   else {
-    state.checklistDraft = '';
+    state[draft] = '';
     if (result === 'unchecked') toast(`Back on the list: ${item.title}`);
     if (result === 'already') toast(`Already on the list: ${item.title}`);
     changeItems(list.id, () => items);
   }
   render({ force: true });
 }
+/** The + on an item: open its box for adding under it, or close it. */
+function toggleUnder(id) {
+  state.checklistUnder = state.checklistUnder === id ? null : id;
+  state.checklistUnderDraft = '';
+  if (state.checklistUnder) focusAfterRender = 'input[data-ck-under]';
+  render({ force: true });
+}
 function checkChecklistItem(box) {
   const list = openList();
   const id = box.dataset.ckDone;
+  const done = box.checked;
   if (box.matches(':focus-visible')) { // checked from the keyboard: on to the next one, as this one moves away
-    const boxes = [...box.closest('ul').querySelectorAll('input[data-ck-done]')];
+    const boxes = [...box.closest('[data-ck-group]').querySelectorAll('input[data-ck-done]')];
     const at = boxes.indexOf(box);
     const next = boxes[at + 1] || boxes[at - 1];
     if (next) focusAfterRender = `input[data-ck-done="${CSS.escape(next.dataset.ckDone)}"]`;
   }
-  if (list) changeItems(list.id, (items) => ck.setItemDone(items, id, box.checked));
+  if (list) {
+    // One that holds others takes them with it: say so, with a way back to how they were.
+    const ids = ck.idsWith(list.items, id);
+    const changed = ck.countedItems(list.items).filter((i) => ids.includes(i.id) && i.done !== done).map((i) => i.id);
+    changeItems(list.id, (items) => ck.setItemDone(items, id, done));
+    if (ids.length > 1) {
+      toast(`${done ? 'Checked' : 'Unchecked'} ${changed.length} under ${list.items.find((i) => i.id === id).title}`, { label: 'Undo', run: () => {
+        changeItems(list.id, (items) => ck.setItemsDone(items, changed, !done));
+        redrawChecklists();
+      } });
+    }
+  }
   redrawChecklists();
 }
 function uncheckAll() {
@@ -3856,31 +3913,41 @@ function renameChecklistItem(input) {
 }
 function deleteChecklistItem(id) {
   const list = openList();
-  const at = list?.items.findIndex((i) => i.id === id) ?? -1;
-  if (at < 0) return;
-  const item = list.items[at];
-  changeItems(list.id, (items) => ck.removeItem(items, id));
+  const item = list?.items.find((i) => i.id === id);
+  if (!item) return;
+  const { items: left, removed } = ck.removeItem(list.items, id);
+  changeItems(list.id, () => left);
   render({ force: true });
-  toast(`Deleted: ${item.title}`, { label: 'Undo', run: () => {
-    changeItems(list.id, (items) => ck.restoreItem(items, item, at));
+  toast(`Deleted: ${item.title}${removed.length > 1 ? ` and ${removed.length - 1} under it` : ''}`, { label: 'Undo', run: () => {
+    changeItems(list.id, (items) => ck.restoreItems(items, removed));
     render({ force: true });
   } });
 }
+/** → and ← in Edit: put an item under the one above it, or take it back out. */
+function moveChecklistItem(btn, move) {
+  const id = btn.closest('[data-ck-item]').dataset.ckItem;
+  if (openList()) changeItems(state.checklistOpen, (items) => move(items, id));
+  render({ force: true });
+}
 
-/** Drag checklists into your order, and (Edit) the items in one. */
+/** Drag checklists into your order, and (Edit) the items in one: also in and out from under another. */
 function initChecklistSortables(root) {
-  const sortable = (ul, onSorted) => ul && window.Sortable.create(ul, {
+  const sortable = (ul, onSorted, options = {}) => ul && window.Sortable.create(ul, {
     handle: '.drag',
     animation: 150,
     forceFallback: true,
     onStart: () => { dragging = true; },
     onEnd: (e) => {
       dragging = false;
-      if (e.oldIndex !== e.newIndex) onSorted([...ul.children].map((li) => li.dataset.ck || li.dataset.ckItem));
-      if (e.oldIndex !== e.newIndex || renderPending) render();
+      const moved = e.oldIndex !== e.newIndex || e.from !== e.to;
+      if (moved) onSorted();
+      if (moved || renderPending) render();
     },
+    ...options,
   });
-  sortable(root.querySelector('ul.ck-lists'), (ids) => {
+  const lists = root.querySelector('ul.ck-lists');
+  sortable(lists, () => {
+    const ids = [...lists.children].map((li) => li.dataset.ck);
     for (const l of state.checklists) {
       const at = ids.indexOf(l.id);
       const sortKey = ((at < 0 ? ids.length : at) + 1) * 1000;
@@ -3888,7 +3955,15 @@ function initChecklistSortables(root) {
     }
     state.checklists.sort(ck.bySortKey);
   });
-  sortable(root.querySelector('ul.ck-edit-items'), (ids) => { if (openList()) changeItems(state.checklistOpen, (items) => ck.reorderItems(items, ids)); });
+  const items = root.querySelector('ul.ck-edit-items');
+  if (!items) return;
+  const onSorted = () => {
+    const layout = [...items.querySelectorAll('li[data-ck-item]')].map((li) => ({ id: li.dataset.ckItem, parent: li.parentElement.closest('li[data-ck-item]')?.dataset.ckItem || null }));
+    if (openList()) changeItems(state.checklistOpen, (list) => ck.arrangeItems(list, layout));
+  };
+  // One level deep: an item that holds others can't go under another.
+  const put = (to, _from, li) => to.el === items || !li.querySelector('.ck-sub li');
+  for (const ul of [items, ...items.querySelectorAll('ul.ck-sub')]) sortable(ul, onSorted, { group: { name: 'ck-items', put }, fallbackOnBody: true, swapThreshold: 0.65 });
 }
 
 // ---------------------------------------------------------------- Notes tab (meeting notes)
@@ -4822,7 +4897,7 @@ async function main() {
     b.addEventListener('click', () => {
       if (state.noteEdit && !leaveNoteEdit()) return; // unsaved edits: stay
       if (b.dataset.view === 'notes' && state.view === 'notes') state.noteOpen = null; // Notes again: back to the list
-      if (b.dataset.view === 'checklists' && state.view === 'checklists') { state.checklistOpen = null; state.checklistDraft = ''; }
+      if (b.dataset.view === 'checklists' && state.view === 'checklists') Object.assign(state, CHECKLIST_CLOSED);
       switchView(b.dataset.view);
       render();
     });

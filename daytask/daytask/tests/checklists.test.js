@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  normalizeItems, addItem, setItemDone, setItemsDone, renameItem, removeItem, restoreItem, reorderItems,
-  openItems, doneItems, cleanName, nextSortKey, bySortKey, MAX_ITEMS, MAX_ITEM, MAX_NAME,
+  normalizeItems, addItem, setItemDone, setItemsDone, renameItem, removeItem, restoreItems, arrangeItems,
+  itemTree, canIndent, indentItem, outdentItem, openItems, doneItems, cleanName, nextSortKey, bySortKey, MAX_ITEMS, MAX_ITEM, MAX_NAME,
 } from '../web/js/core/checklists.js';
 import { enqueue, applyTableOutbox } from '../web/js/core/outbox.js';
 
@@ -51,13 +51,14 @@ test('rename, remove, undo a removal, reorder', () => {
   const list = items('a', '*b', 'c');
   assert.deepEqual(show(renameItem(list, 'b', ' bee ')), ['a', '*bee', 'c']);
   assert.equal(renameItem(list, 'b', '  '), list);
-  const gone = removeItem(list, 'b');
+  const { items: gone, removed } = removeItem(list, 'b');
   assert.deepEqual(show(gone), ['a', 'c']);
-  assert.deepEqual(show(restoreItem(gone, list[1], 1)), ['a', '*b', 'c']);
-  assert.deepEqual(show(restoreItem([], list[1], 1)), ['*b']);
-  assert.equal(restoreItem(list, list[1], 0), list);
-  assert.deepEqual(show(reorderItems(list, ['c', 'a', 'b'])), ['c', 'a', '*b']);
-  assert.deepEqual(show(reorderItems(items('a', 'new', 'b', 'new2'), ['b', 'a'])), ['b', 'a', 'new', 'new2']);
+  assert.deepEqual(show(restoreItems(gone, removed)), ['a', '*b', 'c']);
+  assert.deepEqual(show(restoreItems([], removed)), ['*b']);
+  assert.deepEqual(show(restoreItems(list, removed)), ['a', '*b', 'c'], 'already back: not added twice');
+  const at = (...ids) => ids.map((id) => ({ id, parent: null }));
+  assert.deepEqual(show(arrangeItems(list, at('c', 'a', 'b'))), ['c', 'a', '*b']);
+  assert.deepEqual(show(arrangeItems(items('a', 'new', 'b', 'new2'), at('b', 'a'))), ['b', 'a', 'new', 'new2']);
 });
 
 test('stored items are tidied', () => {
@@ -68,6 +69,71 @@ test('stored items are tidied', () => {
   assert.equal(list[1].title.length, MAX_ITEM);
   assert.ok(list[1].id);
   assert.equal(cleanName(`  Packing\n list ${'x'.repeat(200)}`).length, MAX_NAME);
+});
+
+// 'Clothes: socks, *shirts' is an item with two under it.
+const nested = (...rows) => normalizeItems(rows.flatMap((r) => {
+  const [holder, under] = r.split(': ');
+  const [top] = items(holder);
+  return [top, ...(under ? items(...under.split(', ')).map((i) => ({ ...i, parent: top.id })) : [])];
+}));
+const showTree = (list) => itemTree(list).map((t) => show([t])[0] + (t.items.length ? `: ${show(t.items).join(', ')}` : ''));
+
+test('items under an item: it is checked when all of them are, and checking it checks them', () => {
+  let list = nested('Clothes: socks, *shirts', 'Passport');
+  assert.deepEqual(showTree(list), ['Clothes: socks, *shirts', 'Passport']);
+  list = setItemDone(list, 'socks', true);
+  assert.deepEqual(showTree(list), ['*Clothes: *socks, *shirts', 'Passport']);
+  assert.deepEqual(showTree(setItemDone(list, 'shirts', false)), ['Clothes: *socks, shirts', 'Passport']);
+  assert.deepEqual(showTree(setItemDone(list, 'Clothes', false)), ['Clothes: socks, shirts', 'Passport']);
+  assert.deepEqual(showTree(setItemDone(nested('Clothes: socks, *shirts'), 'Clothes', true)), ['*Clothes: *socks, *shirts']);
+});
+
+test('an item that holds others is not counted itself', () => {
+  const list = nested('Clothes: socks, *shirts', '*Passport');
+  assert.deepEqual(show(openItems(list)), ['socks']);
+  assert.deepEqual(show(doneItems(list)), ['*shirts', '*Passport']);
+});
+
+test('adding under an item', () => {
+  let r = addItem(nested('*Clothes', 'Passport'), 'socks', 'Clothes');
+  assert.equal(r.result, 'added');
+  assert.deepEqual(showTree(r.items), ['Clothes: socks', 'Passport'], 'something new under it: no longer checked');
+  const list = nested('Clothes: *socks', 'Bag: charger');
+  assert.equal(addItem(list, 'Socks', 'Clothes').result, 'unchecked');
+  assert.equal(addItem(list, 'charger', 'Clothes').result, 'added', 'the same thing can be under two items');
+  r = addItem(list, 'socks');
+  assert.equal(r.result, 'unchecked', 'adding to the list finds it under an item');
+  assert.deepEqual(showTree(r.items), ['Clothes: socks', 'Bag: charger']);
+});
+
+test('moving items under others and back out, one level deep', () => {
+  const list = nested('Clothes', 'socks', 'Bag: charger', 'hat');
+  assert.deepEqual(showTree(indentItem(list, 'socks')), ['Clothes: socks', 'Bag: charger', 'hat']);
+  assert.deepEqual(showTree(indentItem(list, 'hat')), ['Clothes', 'socks', 'Bag: charger, hat']);
+  assert.equal(canIndent(list, 'Clothes'), false, 'nothing above it');
+  assert.equal(canIndent(list, 'Bag'), false, 'it holds others');
+  assert.equal(canIndent(list, 'charger'), false, 'already under one');
+  assert.equal(indentItem(list, 'Bag'), list);
+  assert.deepEqual(showTree(outdentItem(nested('Clothes: socks, shirts', 'hat'), 'socks')), ['Clothes: shirts', 'socks', 'hat']);
+  assert.deepEqual(showTree(arrangeItems(list, [{ id: 'Bag' }, { id: 'hat', parent: 'Bag' }, { id: 'charger' }, { id: 'Clothes' }])),
+    ['Bag: hat', 'charger', 'Clothes', 'socks']);
+});
+
+test('deleting an item takes the ones under it, and Undo brings them all back', () => {
+  const list = nested('hat', 'Clothes: socks, *shirts', 'Passport');
+  const { items: left, removed } = removeItem(list, 'Clothes');
+  assert.deepEqual(showTree(left), ['hat', 'Passport']);
+  assert.deepEqual(restoreItems(left, removed), list);
+  const one = removeItem(list, 'socks');
+  assert.deepEqual(showTree(one.items), ['hat', '*Clothes: *shirts', 'Passport']);
+  assert.deepEqual(restoreItems(one.items, one.removed), list);
+});
+
+test('items under one that is missing, or under one that is itself under another, are kept', () => {
+  const list = normalizeItems([{ id: 'a', title: 'a', parent: 'gone' }, { id: 'b', title: 'b', parent: 'b' }, { id: 'c', title: 'c' },
+    { id: 'd', title: 'd', parent: 'c' }, { id: 'e', title: 'e', parent: 'd' }]);
+  assert.deepEqual(showTree(list), ['a', 'b', 'c: d', 'e']);
 });
 
 test('a new checklist goes after the others', () => {

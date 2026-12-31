@@ -753,15 +753,31 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
 .ck-list li:last-child { border-radius: 0 0 var(--radius) var(--radius); }
 .ck-list li:only-child { border-radius: var(--radius); }
 .ck-list li + li { border-top: 1px solid var(--line); }
-.ck-lists li, .ck-edit-items li { display: flex; align-items: center; gap: 8px; padding: 0 10px 0 6px; }
+.ck-lists li, .ck-edit-row { display: flex; align-items: center; gap: 8px; padding: 0 10px 0 6px; }
 .ck-open { flex: 1; min-width: 0; display: grid; gap: 1px; text-align: left; border: 0; background: none; padding: 11px 0; }
 .ck-name { font-weight: 700; overflow-wrap: anywhere; }
 .ck-left { color: var(--muted); font-size: .85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ck-item label { display: flex; align-items: flex-start; gap: 12px; padding: 11px 12px; cursor: pointer; } /* the whole row checks it */
+.ck-item label { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 12px; padding: 11px 12px; cursor: pointer; } /* the whole row checks it */
 .ck-item .check { margin-top: 1px; padding: 0; }
-.ck-item span { min-width: 0; overflow-wrap: anywhere; }
-.ck-item.done span { text-decoration: line-through; color: var(--muted); }
-.ck-edit-items li { padding-top: 5px; padding-bottom: 5px; }
+.ck-item label span { min-width: 0; overflow-wrap: anywhere; }
+.ck-item.done label span { text-decoration: line-through; color: var(--muted); }
+/* Items under an item: set in, with a line down the side */
+.ck-row { display: flex; align-items: center; gap: 8px; padding-right: 8px; }
+.ck-row label { align-self: stretch; }
+.ck-holder > .ck-row label span, .ck-part { font-weight: 700; }
+.ck-part { padding: 10px 12px 4px; color: var(--muted); font-size: .9rem; }
+.ck-list .ck-sub { list-style: none; margin: 0 0 6px 21px; padding: 0 0 0 6px; border-left: 2px solid var(--line); }
+.ck-list .ck-sub li, .ck-list .ck-sub li + li { border: 0; border-radius: 0; }
+.ck-sub .ck-item label { padding-top: 7px; padding-bottom: 7px; }
+.ck-plus {
+  flex: none; width: 34px; height: 34px; border: 0; border-radius: var(--radius); background: none; color: var(--muted);
+  padding: 0; font-size: 1.3rem; line-height: 1;
+}
+.ck-plus:hover, .ck-plus[aria-expanded="true"] { background: var(--paper); color: var(--ink); }
+.ck-under { padding: 0 8px 10px 29px; }
+.ck .hint { margin: 0; }
+.ck-edit-row { padding-top: 5px; padding-bottom: 5px; }
+li.sortable-fallback[data-ck-item] { list-style: none; background: var(--surface); }
 .ck-edit-items input { flex: 1; min-width: 0; padding: 6px 8px; }
 .ck-rename { display: grid; gap: 3px; font-size: .85rem; color: var(--muted); }
 .ck-rename input { font-size: 1rem; color: var(--ink); }
