@@ -2,9 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   normalizeItems, addItem, setItemDone, setItemsDone, renameItem, removeItem, restoreItems, arrangeItems,
-  itemTree, canIndent, indentItem, outdentItem, openItems, doneItems, cleanName, nextSortKey, bySortKey, MAX_ITEMS, MAX_ITEM, MAX_NAME,
+  placeOf, copyItems, listSources, itemTree, canIndent, indentItem, outdentItem, openItems, doneItems, cleanName, nextSortKey, bySortKey, MAX_ITEMS, MAX_ITEM, MAX_NAME,
 } from '../web/js/core/checklists.js';
 import { enqueue, applyTableOutbox } from '../web/js/core/outbox.js';
+import { normalizeSettings } from '../web/js/core/schedule.js';
 
 const items = (...names) => names.map((n) => ({ id: n.replace('*', ''), title: n.replace('*', ''), done: n.startsWith('*') }));
 const show = (list) => list.map((i) => (i.done ? '*' : '') + i.title);
@@ -134,6 +135,33 @@ test('items under one that is missing, or under one that is itself under another
   const list = normalizeItems([{ id: 'a', title: 'a', parent: 'gone' }, { id: 'b', title: 'b', parent: 'b' }, { id: 'c', title: 'c' },
     { id: 'd', title: 'd', parent: 'c' }, { id: 'e', title: 'e', parent: 'd' }]);
   assert.deepEqual(showTree(list), ['a', 'b', 'c: d', 'e']);
+});
+
+test('a copy is its own list: same items and nesting, new ids, nothing checked, the original untouched', () => {
+  const list = nested('Clothes: socks, *shirts', '*Passport');
+  const before = structuredClone(list);
+  const copy = copyItems(list);
+  assert.deepEqual(showTree(copy), ['Clothes: socks, shirts', 'Passport']);
+  assert.ok(copy.every((i) => !list.some((x) => x.id === i.id)));
+  const changed = addItem(removeItem(copy, copy[1].id).items, 'swimsuit', copy[0].id).items;
+  assert.deepEqual(showTree(changed), ['Clothes: shirts, swimsuit', 'Passport']);
+  assert.deepEqual(list, before);
+});
+
+test('what can be added to a label: lists, and items that hold others', () => {
+  const lists = [{ id: 'p', name: 'Packing', items: nested('Clothes: socks, *shirts', 'Passport') }, { id: 'e', name: 'Empty', items: [] }, { id: 'g', name: 'Gear', items: items('lantern') }];
+  const found = listSources(lists);
+  assert.deepEqual(found.map((s) => [s.name, s.within, s.listId]), [['Packing', null, 'p'], ['Clothes', 'Packing', 'p'], ['Gear', null, 'g']]);
+  assert.deepEqual(showTree(copyItems(found[1].items)), ['socks', 'shirts'], 'on their own, not under Clothes any more');
+  assert.equal(new Set(found.map((s) => s.key)).size, 3);
+});
+
+test('a list is under its label, or in My lists when that label is gone', () => {
+  const { checklistLabels: labels } = normalizeSettings({ checklistLabels: [{ id: 'cabin', name: ' Cabin  Trip ' }, { id: 'x', name: 'cabin trip' }, { id: 'y', name: '' }] });
+  assert.deepEqual(labels, [{ id: 'cabin', name: 'Cabin Trip' }]);
+  assert.equal(placeOf({ labelId: 'cabin' }, labels), 'cabin');
+  assert.equal(placeOf({ labelId: 'deleted' }, labels), null);
+  assert.equal(placeOf({}, labels), null, 'saved before there were labels');
 });
 
 test('a new checklist goes after the others', () => {

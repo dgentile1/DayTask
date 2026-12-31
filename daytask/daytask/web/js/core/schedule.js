@@ -37,6 +37,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   holidays: [],              // yearly days off: [{ name, month, kind: 'date', day }] or
                              //                  [{ name, month, kind: 'weekday', nth: 1-4 | -1 (last), weekday: 0-6 }]
   noteCategories: [],        // meeting-note categories: [{ id, name }], in the order you set
+  checklistLabels: [],       // labels on the Checklists tab: [{ id, name }]
   timeAssign: {},            // Time tab: where a task's time goes on a day, for Copy for Claude:
                              //   { 'YYYY-MM-DD': { taskId: 'split' | '<Trello card short link>' } }
   splitCards: 2,             // ...and how many random active cards a day's "split" time is shared between
@@ -104,6 +105,7 @@ export function normalizeSettings(raw = {}) {
   s.daysOff = normalizeDaysOff(s.daysOff);
   s.holidays = normalizeHolidays(s.holidays);
   s.noteCategories = normalizeNoteCategories(s.noteCategories);
+  s.checklistLabels = normalizeNoteCategories(s.checklistLabels); // the same shape and rules
   s.timeAssign = normalizeTimeAssign(s.timeAssign);
   s.splitCards = mins(s.splitCards, 1, 10, DEFAULT_SETTINGS.splitCards);
   s.timeCards = normalizeTimeCards(s.timeCards);

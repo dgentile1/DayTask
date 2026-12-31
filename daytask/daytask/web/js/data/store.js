@@ -256,8 +256,8 @@ export async function updateEntry(id, patch) { check(await sb.from('time_entries
 export async function deleteEntry(id) { check(await sb.from('time_entries').delete().eq('id', id)); }
 
 // ---------------------------------------------------------------- checklists
-const CHECKLIST_MAP = { id: 'id', name: 'name', items: 'items', sortKey: 'sort_key', createdAt: 'created_at' };
-const checklistFromRow = (r) => ({ id: r.id, name: r.name, items: normalizeItems(r.items), sortKey: Number(r.sort_key) || 0, createdAt: r.created_at });
+const CHECKLIST_MAP = { id: 'id', name: 'name', items: 'items', labelId: 'label_id', sortKey: 'sort_key', createdAt: 'created_at' };
+const checklistFromRow = (r) => ({ id: r.id, name: r.name, items: normalizeItems(r.items), labelId: r.label_id ?? null, sortKey: Number(r.sort_key) || 0, createdAt: r.created_at });
 function checklistRow(patch) {
   const row = {};
   for (const [k, v] of Object.entries(patch)) if (k in CHECKLIST_MAP) row[CHECKLIST_MAP[k]] = v;

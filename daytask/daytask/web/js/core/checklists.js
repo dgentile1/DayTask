@@ -1,5 +1,7 @@
 // Checklists: lists you keep and reuse (groceries, packing). Checking an item off never removes it.
-// A checklist is { id, name, items: [{ id, title, done, parent? }], sortKey, createdAt }.
+// A checklist is { id, name, items: [{ id, title, done, parent? }], labelId, sortKey, createdAt }.
+// It's in one place: under a label (Cabin Trip Packing), or in My lists (labelId null). Adding a list to a
+// label copies it, so each copy can be changed without touching the others.
 // An item can hold others, one level deep: `parent` is the id of the item they're under (Clothes: socks,
 // shirts). An item that holds others is checked exactly when all of them are.
 // `items` stays in your own order whether or not they're checked; the page shows the checked ones in a
@@ -45,6 +47,29 @@ export function normalizeItems(list) {
 }
 
 export const bySortKey = (a, b) => a.sortKey - b.sortKey || String(a.createdAt).localeCompare(String(b.createdAt));
+
+/** The label a list is under. One whose label is gone counts as being in My lists, so it's never lost. */
+export const placeOf = (list, labels) => (labels.some((l) => l.id === list.labelId) ? list.labelId : null);
+
+/** A list's items for a copy of it: new ids (the copy is its own list) and nothing checked. */
+export function copyItems(items) {
+  const ids = new Map(items.map((i) => [i.id, newId()]));
+  return items.map(({ id, title, parent }) => ({ id: ids.get(id), title, done: false, ...(parent ? { parent: ids.get(parent) } : {}) }));
+}
+
+/**
+ * What can be added to a label: every list with something on it, and every item that holds others
+ * (Clothes, on an older Packing list), which comes along as a list of its own.
+ * @returns {{ key, name, items, listId, within }[]}  within: the name of the list it's an item on, or null
+ */
+export function listSources(lists) {
+  return lists.filter((l) => l.items.length).flatMap((l) => [
+    { key: l.id, name: l.name, items: l.items, listId: l.id, within: null },
+    ...itemTree(l.items).filter((t) => t.items.length).map((t) => ({
+      key: `${l.id}/${t.id}`, name: tidy(t.title, MAX_NAME), items: t.items.map(({ parent, ...i }) => i), listId: l.id, within: l.name,
+    })),
+  ]);
+}
 
 /** Where a new checklist goes: after the others. */
 export const nextSortKey = (lists) => lists.reduce((max, l) => Math.max(max, l.sortKey), 0) + 1000;

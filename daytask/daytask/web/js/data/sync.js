@@ -71,12 +71,12 @@ export async function loadAll(today) {
   }
 }
 
-/** A database without the checklists table (migration 015 not run yet) mustn't stop your tasks from loading. */
+/** A database without the checklists table or its label column (migrations 015 and 016 not run yet) mustn't stop your tasks from loading. */
 async function readChecklists() {
   try {
     return { checklists: await store.loadChecklists(), checklistsError: null };
   } catch (err) {
-    if (err.code === 'PGRST205' || err.code === '42P01') return { checklists: null, checklistsError: 'setup' };
+    if (['PGRST205', '42P01', '42703'].includes(err.code)) return { checklists: null, checklistsError: 'setup' };
     if (isPermanent(err)) return { checklists: null, checklistsError: err.message };
     throw err;
   }

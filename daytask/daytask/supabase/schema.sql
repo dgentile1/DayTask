@@ -181,6 +181,9 @@ do $$ begin
   alter publication supabase_realtime add table public.checklists;
 exception when duplicate_object then null; end $$;
 
+-- Labels for checklists (also migrations/016_checklist_labels.sql).
+alter table public.checklists add column if not exists label_id text check (char_length(label_id) <= 100); -- null = My lists
+
 -- Let the signed-in user reach the tables. Newer Supabase projects don't do this on their own; on older
 -- ones it changes nothing. The policies above still limit each user to their own rows. Add new tables here.
 grant usage on schema public to authenticated;

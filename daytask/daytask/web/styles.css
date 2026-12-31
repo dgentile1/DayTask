@@ -393,13 +393,13 @@ ul.subtasks { list-style: none; margin: -4px 0 0; padding: 0 12px 8px 66px; disp
   box-shadow: 0 0 0 3px var(--soon-bg);
 }
 .meta .next-sub { font-weight: 400; }
-#nest-dialog, #ext-dialog, #workback-dialog, #timer-dialog, #staging-dialog {
+#nest-dialog, #ext-dialog, #workback-dialog, #timer-dialog, #staging-dialog, #ck-dialog {
   border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink);
   padding: 18px; width: min(360px, calc(100vw - 32px)); box-shadow: 0 10px 40px rgba(0,0,0,.25);
 }
-#nest-dialog::backdrop, #ext-dialog::backdrop, #workback-dialog::backdrop, #timer-dialog::backdrop, #staging-dialog::backdrop { background: rgba(10, 14, 18, .45); }
-#nest-dialog h2, #ext-dialog h2, #workback-dialog h2, #timer-dialog h2, #staging-dialog h2 { margin: 0 0 8px; font-size: 1.1rem; }
-#nest-dialog p, #ext-dialog p, #workback-dialog p, #timer-dialog p, #staging-dialog p { margin: 0 0 8px; overflow-wrap: anywhere; }
+#nest-dialog::backdrop, #ext-dialog::backdrop, #workback-dialog::backdrop, #timer-dialog::backdrop, #staging-dialog::backdrop, #ck-dialog::backdrop { background: rgba(10, 14, 18, .45); }
+#nest-dialog h2, #ext-dialog h2, #workback-dialog h2, #timer-dialog h2, #staging-dialog h2, #ck-dialog h2 { margin: 0 0 8px; font-size: 1.1rem; }
+#nest-dialog p, #ext-dialog p, #workback-dialog p, #timer-dialog p, #staging-dialog p, #ck-dialog p { margin: 0 0 8px; overflow-wrap: anywhere; }
 #nest-dialog ul { margin: 0 0 12px; padding-left: 18px; color: var(--muted); font-size: .9rem; display: grid; gap: 3px; }
 .dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; }
 
@@ -753,10 +753,37 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
 .ck-list li:last-child { border-radius: 0 0 var(--radius) var(--radius); }
 .ck-list li:only-child { border-radius: var(--radius); }
 .ck-list li + li { border-top: 1px solid var(--line); }
-.ck-lists li, .ck-edit-row { display: flex; align-items: center; gap: 8px; padding: 0 10px 0 6px; }
-.ck-open { flex: 1; min-width: 0; display: grid; gap: 1px; text-align: left; border: 0; background: none; padding: 11px 0; }
-.ck-name { font-weight: 700; overflow-wrap: anywhere; }
-.ck-left { color: var(--muted); font-size: .85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ck-edit-row { display: flex; align-items: center; gap: 8px; padding: 0 10px 0 6px; }
+.ck-head-tools, .ck-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.ck-tools { justify-content: space-between; }
+.ck-label-edit { display: grid; gap: 8px; }
+.ck-labels { display: flex; flex-wrap: wrap; gap: 6px; }
+.ck-chip {
+  border: 1px solid var(--line); border-radius: 999px; background: var(--surface); padding: 6px 13px; font-size: .92rem;
+  max-width: 100%; overflow-wrap: anywhere;
+}
+.ck-chip[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); font-weight: 700; }
+.ck-chip.add { background: none; border-style: dashed; color: var(--muted); }
+/* Lists as cards: two columns where there's room, each card as tall as what's on it */
+.ck-cards { list-style: none; margin: 0; padding: 0; columns: 2 240px; column-gap: 10px; }
+.ck-card { break-inside: avoid; margin: 0 0 10px; padding: 0 0 6px; list-style: none; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.ck-card ul { list-style: none; margin: 0; padding: 0; }
+.ck-card-head { display: flex; align-items: center; gap: 6px; padding: 0 10px 0 6px; }
+.ck-open { flex: 1; min-width: 0; text-align: left; border: 0; background: none; padding: 11px 0 8px; font-weight: 700; overflow-wrap: anywhere; }
+.ck-card .ck-item label { padding: 6px 12px; gap: 10px; }
+.ck-card .ck-under-row label { padding-left: 36px; }
+.ck-holder-row label span { font-weight: 700; }
+.ck-card-note { margin: 0; padding: 2px 12px 6px; color: var(--muted); font-size: .9rem; }
+.ck-card-more { display: block; width: 100%; border: 0; background: none; padding: 6px 12px; text-align: left; color: var(--muted); font-size: .88rem; }
+.ck-card-more:hover { color: var(--ink); text-decoration: underline; }
+/* Picking lists for a label, or labels for a list */
+.ck-pick { display: grid; gap: 2px; margin: 0 -6px 14px; padding: 0 6px; max-height: 50vh; overflow-y: auto; }
+.ck-pick h3 { margin: 8px 0 2px; font-size: .85rem; color: var(--muted); }
+.ck-pick label { display: flex; align-items: flex-start; gap: 10px; padding: 7px 0; cursor: pointer; }
+.ck-pick label .check { padding: 0; }
+.ck-pick label span { min-width: 0; overflow-wrap: anywhere; }
+.ck-pick small { display: block; color: var(--muted); font-size: .82rem; }
+.ck-pick input[type=text] { margin: 6px 0 2px; }
 .ck-item label { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 12px; padding: 11px 12px; cursor: pointer; } /* the whole row checks it */
 .ck-item .check { margin-top: 1px; padding: 0; }
 .ck-item label span { min-width: 0; overflow-wrap: anywhere; }
