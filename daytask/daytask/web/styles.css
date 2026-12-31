@@ -748,6 +748,7 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
 }
 .ck-count.all-done { color: var(--home-text); border-color: var(--home-text); }
 .ck-list { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.ck-list[data-ck-group] { overflow: hidden; } /* round, whichever lines the typing filter leaves */
 .ck-list li { background: var(--surface); } /* its own, for while it's dragged */
 .ck-list li:first-child { border-radius: var(--radius) var(--radius) 0 0; }
 .ck-list li:last-child { border-radius: 0 0 var(--radius) var(--radius); }
@@ -793,8 +794,13 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
 .ck-text { flex: 1; min-width: 0; align-self: stretch; border: 0; background: none; padding: 10px 0; text-align: left; overflow-wrap: anywhere; cursor: text; }
 .ck-qty { color: var(--muted); font-weight: 700; white-space: nowrap; }
 .ck-item.done > .ck-row .ck-text { text-decoration: line-through; color: var(--muted); }
-.ck-x { flex: none; width: 32px; height: 32px; border: 0; border-radius: var(--radius); background: none; color: var(--muted); padding: 0; font-size: 1.2rem; line-height: 1; }
-.ck-x:hover { background: var(--paper); color: var(--danger); }
+.ck-hide { flex: none; width: 32px; height: 32px; border: 0; border-radius: var(--radius); background: none; color: var(--muted); padding: 7px; line-height: 0; }
+.ck-hide svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.ck-hide:hover { background: var(--paper); color: var(--ink); }
+.ck-hidden-name { flex: 1; min-width: 0; padding: 9px 0 9px 12px; color: var(--muted); overflow-wrap: anywhere; }
+.ck-fold { border: 0; background: none; padding: 6px 0; font-weight: 700; color: var(--muted); }
+.ck-is-hidden input { color: var(--muted); }
+.ck-under-note { padding: 0 8px 10px 29px; }
 .ck-editor { flex-wrap: wrap; gap: 8px; padding: 8px 10px; background: var(--paper); }
 .ck-editor input { min-width: 0; padding: 7px 9px; }
 .ck-editor [data-ck-item-title] { flex: 1 1 100%; }

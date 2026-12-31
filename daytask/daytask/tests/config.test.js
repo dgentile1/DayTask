@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { configFor, DAYTASK_CONFIG } from '../web/config.js';
+import { versionFor, WEB_VERSION, STAGING_VERSION, LIVE_VERSION } from '../web/js/version.js';
 
 const live = configFor('daytask-e5q.pages.dev');
 
@@ -15,6 +16,12 @@ test('only the staging address uses the staging database', () => {
     assert.equal(configFor(host), live, `${host} is not staging`);
   }
   assert.equal(DAYTASK_CONFIG, live); // no address (as here): the real one
+});
+
+test('live and staging each show their own version', () => {
+  assert.equal(versionFor(configFor('staging.daytask-e5q.pages.dev')), STAGING_VERSION);
+  assert.equal(versionFor(live), LIVE_VERSION);
+  assert.equal(WEB_VERSION, LIVE_VERSION); // no address (as here): the real one
 });
 
 test('live and staging link to each other', () => {

@@ -1,10 +1,13 @@
 // Checklists: lists you keep and reuse (groceries, packing). Checking an item off never removes it.
-// A checklist is { id, name, items: [{ id, title, done, qty?, parent? }], labelId, sortKey, createdAt }.
+// A checklist is { id, name, items: [{ id, title, done, qty?, hidden?, parent? }], labelId, sortKey, createdAt }.
 // It's in one place: under a label (Cabin Trip Packing), or in My lists (labelId null). Adding a list to a
-// label copies it, so each copy can be changed without touching the others.
+// label copies it, so each copy can be changed without touching the others. Lists with the same name are
+// copies of each other: an item added to one is added to the rest too, hidden (addHidden).
 // An item can hold others, and those can too, MAX_DEPTH levels in all (Clothes > Cold weather > gloves):
 // `parent` is the id of the item it's under. An item that holds others is checked exactly when all of them are.
 // `qty` is how many (socks ×5); an item without one has none set.
+// A `hidden` item stays on the list but out of sight, with everything under it. It's never checked and doesn't
+// count, and one that holds only hidden items works like one that holds none.
 // `items` stays in your own order whether or not they're checked; the page shows the checked ones in a
 // group below, so unchecking puts an item back where it was. Every helper returns a new array.
 
@@ -60,17 +63,19 @@ function settle(items) {
     const ids = above(i);
     return ids?.length ? { ...rest, parent: ids[Math.min(ids.length, MAX_DEPTH - 1) - 1] } : rest;
   });
-  const check = (t) => {
-    const under = t.items.map(check);
-    return under.length ? { ...t, items: under, done: under.every((i) => i.done) } : t;
+  const check = (t, away = false) => {
+    const gone = away || !!t.hidden;
+    const under = t.items.map((i) => check(i, gone));
+    const showing = under.filter((i) => !i.hidden);
+    return { ...t, items: under, done: !gone && (showing.length ? showing.every((i) => i.done) : t.done) };
   };
-  return flatten(itemTree(list).map(check));
+  return flatten(itemTree(list).map((t) => check(t)));
 }
 
 export function normalizeItems(list) {
   if (!Array.isArray(list)) return [];
   return settle(list
-    .map((i) => ({ id: String(i?.id || newId()), title: tidy(i?.title, MAX_ITEM), done: !!i?.done, ...(cleanQty(i?.qty) ? { qty: cleanQty(i.qty) } : {}), ...(i?.parent ? { parent: String(i.parent) } : {}) }))
+    .map((i) => ({ id: String(i?.id || newId()), title: tidy(i?.title, MAX_ITEM), done: !!i?.done, ...(cleanQty(i?.qty) ? { qty: cleanQty(i.qty) } : {}), ...(i?.hidden ? { hidden: true } : {}), ...(i?.parent ? { parent: String(i.parent) } : {}) }))
     .filter((i) => i.title)
     .slice(0, MAX_ITEMS));
 }
@@ -80,10 +85,10 @@ export const bySortKey = (a, b) => a.sortKey - b.sortKey || String(a.createdAt).
 /** The label a list is under. One whose label is gone counts as being in My lists, so it's never lost. */
 export const placeOf = (list, labels) => (labels.some((l) => l.id === list.labelId) ? list.labelId : null);
 
-/** A list's items for a copy of it: new ids (the copy is its own list) and nothing checked. */
+/** A list's items for a copy of it: new ids (the copy is its own list), nothing checked and nothing hidden. */
 export function copyItems(items) {
   const ids = new Map(items.map((i) => [i.id, newId()]));
-  return items.map((i) => ({ ...i, id: ids.get(i.id), done: false, ...(i.parent ? { parent: ids.get(i.parent) } : {}) }));
+  return items.map(({ hidden, ...i }) => ({ ...i, id: ids.get(i.id), done: false, ...(i.parent ? { parent: ids.get(i.parent) } : {}) }));
 }
 
 /**
@@ -106,9 +111,9 @@ export const nextSortKey = (lists) => lists.reduce((max, l) => Math.max(max, l.s
 /**
  * Add an item at the end of the list, or of the ones under `parent`. One that's already there isn't
  * added twice: if it was checked, it's unchecked, which is how last week's milk goes back on the
- * grocery list. Adding to the list looks under every item too; adding under one looks only there.
+ * grocery list, and if it was hidden, it's shown again. Adding to the list looks under every item too; adding under one looks only there.
  * With a quantity, or typed as "Socks x5", it's added with that, or the one already there is changed to it.
- * @returns {{ items, result: 'added' | 'unchecked' | 'already' | 'full' | 'empty', item? }}
+ * @returns {{ items, result: 'added' | 'unchecked' | 'shown' | 'already' | 'full' | 'empty', item? }}
  */
 export function addItem(items, title, parent = null, count = null) {
   const typed = splitQty(tidy(title, MAX_ITEM));
@@ -116,11 +121,13 @@ export function addItem(items, title, parent = null, count = null) {
   const qty = cleanQty(count) ?? typed.qty;
   if (!t) return { items, result: 'empty' };
   const same = items.filter((i) => sameTitle(i.title, t) && (!parent || i.parent === parent));
-  const old = same.find((i) => !i.done) || same[0];
+  const showing = new Set(visibleItems(items).map((i) => i.id));
+  const old = same.find((i) => showing.has(i.id) && !i.done) || same.find((i) => showing.has(i.id)) || same[0];
   if (old) {
     const list = qty ? editItem(items, old.id, { qty }) : items;
-    const next = old.done ? setItemDone(list, old.id, false) : list;
-    return { items: next, result: old.done ? 'unchecked' : 'already', item: next.find((i) => i.id === old.id) };
+    const result = !showing.has(old.id) ? 'shown' : old.done ? 'unchecked' : 'already';
+    const next = result === 'shown' ? showItem(list, old.id) : result === 'unchecked' ? setItemDone(list, old.id, false) : list;
+    return { items: next, result, item: next.find((i) => i.id === old.id) };
   }
   if (items.length >= MAX_ITEMS) return { items, result: 'full' };
   const item = { id: newId(), title: t, done: false, ...(qty ? { qty } : {}), ...(parent ? { parent } : {}) };
@@ -133,9 +140,85 @@ export function itemsUnder(items, id) {
   for (const i of items) if (ids.has(i.parent)) ids.add(i.id);
   return items.filter((i) => i.id !== id && ids.has(i.id));
 }
-/** The ids that checking or unchecking `id` changes: itself and everything under it. */
+/** The names of the items an item is under, outermost first. */
+export function pathOf(items, id) {
+  const byId = new Map(items.map((i) => [i.id, i]));
+  const names = [];
+  for (let p = byId.get(byId.get(id)?.parent); p; p = byId.get(p.parent)) names.unshift(p.title);
+  return names;
+}
+/**
+ * Something new on one copy of a list, for another copy: added hidden, under the items named in `path`
+ * (made too, hidden, if they aren't there). One that's there already stays as it is, hidden or not.
+ */
+export function addHidden(items, path, title) {
+  if (!path.length && items.some((i) => sameTitle(i.title, title))) return items;
+  const next = [...items];
+  let parent = null;
+  let made = false;
+  for (const name of path) {
+    let at = next.find((i) => sameTitle(i.title, name) && (i.parent ?? null) === parent) || next.find((i) => sameTitle(i.title, name));
+    if (!at) {
+      at = { id: newId(), title: name, done: false, ...(made ? {} : { hidden: true }), ...(parent ? { parent } : {}) };
+      next.push(at);
+      made = true; // what goes under it is out of sight with it, and comes back with it
+    }
+    parent = at.id;
+  }
+  if (next.some((i) => sameTitle(i.title, title) && (i.parent ?? null) === parent)) return items;
+  next.push({ id: newId(), title, done: false, ...(made ? {} : { hidden: true }), ...(parent ? { parent } : {}) });
+  return next.length > MAX_ITEMS ? items : settle(next);
+}
+
+/** The items that show: not hidden, nor under one that is. */
+export function visibleItems(items) {
+  const gone = new Set();
+  return items.filter((i) => {
+    if (i.hidden || gone.has(i.parent)) gone.add(i.id);
+    return !gone.has(i.id);
+  });
+}
+/** Hide an item and what's under it. */
+export const hideItem = (items, id) => settle(items.map((i) => (i.id === id ? { ...i, hidden: true } : i)));
+/** Show a hidden item. If what it's under is hidden too, that comes back with only this under it. */
+export function showItem(items, id) {
+  const byId = new Map(items.map((i) => [i.id, i]));
+  const show = new Set([id]);
+  const back = new Set(); // hidden ones it's under
+  for (let p = byId.get(byId.get(id)?.parent); p; p = byId.get(p.parent)) { show.add(p.id); if (p.hidden) back.add(p.id); }
+  // Under a hidden one, everything is out of sight whether or not it's marked: mark what should stay so.
+  let under = false;
+  for (const p of [...show].reverse()) { if (back.has(p)) under = true; if (under && p !== id) back.add(p); }
+  return settle(items.map(({ hidden, ...i }) => {
+    const hide = !show.has(i.id) && (hidden || back.has(i.parent));
+    return hide ? { ...i, hidden: true } : i;
+  }));
+}
+export const showAll = (items) => settle(items.map(({ hidden, ...i }) => i));
+/** Undo hiding or showing: `was` are the items as they were, for whether they're hidden and checked. */
+export function putBack(items, was) {
+  const old = new Map(was.map((i) => [i.id, i]));
+  return settle(items.map((i) => {
+    const o = old.get(i.id);
+    if (!o) return i;
+    const { hidden, ...rest } = i;
+    return { ...rest, done: o.done, ...(o.hidden ? { hidden: true } : {}) };
+  }));
+}
+
+/** What's typed in an add box as a name to look for: without a quantity, even a half-typed one. */
+export const typedName = (text) => tidy(text, MAX_ITEM).replace(/(\p{L}.*?)\s+[x×]\d*$/iu, '$1');
+/** The items like what's typed, so you can see one is there before adding it again. "Socks" finds "Sock" too. */
+export function findItems(items, text) {
+  const q = typedName(text).toLowerCase();
+  const stem = q.length > 3 ? q.replace(/(?<=[sxzh])es$|s$/, '') : q;
+  return q ? items.filter((i) => i.title.toLowerCase().includes(stem)) : [];
+}
+
+/** The ids of an item and everything under it. */
 export const idsWith = (items, id) => [id, ...itemsUnder(items, id).map((i) => i.id)];
-export const setItemDone = (items, id, done) => setItemsDone(items, idsWith(items, id), done);
+/** Check or uncheck an item, with everything under it that shows. */
+export const setItemDone = (items, id, done) => setItemsDone(items, idsWith(visibleItems(items), id), done);
 
 /** Check or uncheck several at once: Uncheck all, and its Undo. */
 export function setItemsDone(items, ids, done) {
@@ -220,10 +303,11 @@ export function outdentItem(items, id) {
   return settle(flatten(tree));
 }
 
-/** The items that count, checked or not: one that holds others is a heading for them, not one more thing to do. */
+/** The items that count, checked or not: the ones that show, but not one that holds others, which is only a heading for them. */
 export function countedItems(items) {
-  const holders = new Set(items.map((i) => i.parent).filter(Boolean));
-  return items.filter((i) => !holders.has(i.id));
+  const showing = visibleItems(items);
+  const holders = new Set(showing.map((i) => i.parent).filter(Boolean));
+  return showing.filter((i) => !holders.has(i.id));
 }
 export const openItems = (items) => countedItems(items).filter((i) => !i.done);
 export const doneItems = (items) => countedItems(items).filter((i) => i.done);

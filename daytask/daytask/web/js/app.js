@@ -88,6 +88,7 @@ const state = {
   checklistUnderDraft: '',
   checklistQty: '',      // the quantities beside those two boxes
   checklistUnderQty: '',
+  checklistHidden: false, // its Hidden section is open
   checklistItem: null,   // id of the item being changed where it is: its name, quantity
   skylightBusy: false,
   skylightResult: null, // { added, skipped, warnings, people, lists } from the last Skylight pull
@@ -1811,6 +1812,7 @@ function renderView() {
   initSubtaskSortables(view);
   initCategorySortable(view);
   initChecklistSortables(view);
+  filterChecklist();
 }
 
 /** Notes > Edit: drag categories into your order. */
@@ -3294,6 +3296,10 @@ function wireView() {
       case 'ck-outdent': moveChecklistItem(btn, ck.outdentItem); break;
       case 'ck-uncheck-all': uncheckAll([openList()]); break;
       case 'ck-item-delete': deleteChecklistItem(btn); break;
+      case 'ck-item-hide': hideChecklistItem(btn); break;
+      case 'ck-item-show': showChecklistItem(btn); break;
+      case 'ck-show-all': showAllItems(); break;
+      case 'ck-hidden': state.checklistHidden = !state.checklistHidden; render({ force: true }); break;
       case 'ck-item-edit': editChecklistItem(btn.closest('[data-ck-item]').dataset.ckItem); break;
       case 'ck-item-done': closeItemEditor(); break;
       case 'ck-qty': stepQty(btn, Number(btn.dataset.step)); break;
@@ -3428,6 +3434,7 @@ function wireView() {
       if (e.key === 'Enter') { e.preventDefault(); addChecklistItem(state.checklistUnder); }
       if (e.key === 'Escape') toggleUnder(state.checklistUnder);
     }
+    if (e.target.matches('input[data-ck-new]') && e.key === 'Escape') { state.checklistDraft = e.target.value = ''; filterChecklist(); }
     if (e.target.matches('input[data-ck-new-qty]') && e.key === 'Enter') { e.preventDefault(); addChecklistItem(); }
     if (e.target.matches('input[data-ck-under-qty]') && e.key === 'Enter') { e.preventDefault(); addChecklistItem(state.checklistUnder); }
     if (e.target.matches('input[data-ck-qty]')) { // leaving it saves it
@@ -3491,6 +3498,7 @@ function wireView() {
     if (e.target.matches('input[data-notes-query]')) onNotesSearch(e.target.value);
     if (e.target.matches('input[data-ck-new]')) state.checklistDraft = e.target.value;
     if (e.target.matches('input[data-ck-under]')) state.checklistUnderDraft = e.target.value;
+    if (e.target.matches('input[data-ck-new], input[data-ck-under]')) filterChecklist();
     if (e.target.matches('input[data-ck-label-new]')) state.checklistLabelNew = e.target.value;
     if (e.target.matches('input[data-ck-new-qty]')) state.checklistQty = e.target.value;
     if (e.target.matches('input[data-ck-under-qty]')) state.checklistUnderQty = e.target.value;
@@ -3769,7 +3777,7 @@ function addSubtaskFromInput(input) {
 // it (or Uncheck all). They have nothing to do with tasks: no dates, timers or reminders.
 // Lists show as cards, in My lists or under a label (settings.checklistLabels). Adding a list to a label
 // copies it there, so the copy can be changed without touching the original.
-const CHECKLIST_CLOSED = { checklistOpen: null, checklistEdit: false, checklistDraft: '', checklistUnder: null, checklistUnderDraft: '', checklistQty: '', checklistUnderQty: '', checklistItem: null, checklistLabelEdit: false, checklistLabelNew: null };
+const CHECKLIST_CLOSED = { checklistOpen: null, checklistEdit: false, checklistDraft: '', checklistUnder: null, checklistUnderDraft: '', checklistQty: '', checklistUnderQty: '', checklistItem: null, checklistHidden: false, checklistLabelEdit: false, checklistLabelNew: null };
 const openList = () => (state.checklists || []).find((l) => l.id === state.checklistOpen) || null;
 
 function checklistsHtml() {
@@ -3800,7 +3808,8 @@ const labelsByName = () => [...state.settings.checklistLabels].sort((a, b) => a.
 const checklistsAt = (labelId) => state.checklists.filter((l) => ck.placeOf(l, state.settings.checklistLabels) === labelId);
 const ckQty = (i) => (i.qty ? ` <span class="ck-qty">×${i.qty}</span>` : '');
 const ckQtyInput = (attrs, value, label) => `<input type="text" inputmode="numeric" class="ck-qty-box" ${attrs} value="${esc(value)}" maxlength="3" placeholder="Qty" aria-label="${label}" autocomplete="off">`;
-/** An item's line: the box checks it, its name opens it for changes, its quantity (if it has one) is a box, × deletes it. more: what goes before the ×. */
+const CK_HIDE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.6 6.1A9.7 9.7 0 0 1 12 6c5 0 8.5 4 9.5 6a14 14 0 0 1-2.6 3.4M6.3 7.6A14.5 14.5 0 0 0 2.5 12c1 2 4.5 6 9.5 6a9.6 9.6 0 0 0 4.5-1.1M9.9 9.9a3 3 0 0 0 4.2 4.2M4 4l16 16"/></svg>';
+/** An item's line: the box checks it, its name opens it for changes (Delete is there), its quantity (if it has one) is a box, the eye hides it. more: what goes before the eye. */
 function ckRow(i, more = '') {
   const id = esc(i.id), title = esc(i.title);
   if (state.checklistItem === i.id) {
@@ -3816,7 +3825,7 @@ function ckRow(i, more = '') {
   return `<div class="ck-row${box && checklistQtyPlace() === 'after' ? ' qty-after' : ''}" data-ck-item="${id}">
       <label class="ck-tick"><input type="checkbox" class="check" data-ck-done="${id}" ${i.done ? 'checked' : ''} aria-label="${title}"></label>
       <button type="button" class="ck-text" data-act="ck-item-edit" title="Change this item">${title}${i.done ? ckQty(i) : ''}</button>
-      ${box ? ckQtyInput('data-ck-qty', i.qty, `Quantity of ${title}`) : ''}${more}<button type="button" class="ck-x" data-act="ck-item-delete" aria-label="Delete ${title}" title="Delete${i.items.length ? ', with everything under it' : ''}">×</button>
+      ${box ? ckQtyInput('data-ck-qty', i.qty, `Quantity of ${title}`) : ''}${more}<button type="button" class="ck-hide" data-act="ck-item-hide" aria-label="Hide ${title}" title="Hide${i.items.length ? ', with everything under it' : ''}">${CK_HIDE_ICON}</button>
     </div>`;
 }
 
@@ -3853,7 +3862,7 @@ function allChecklistsHtml() {
 /** A list as a card: what's left on it, to check off right there. Its name opens it. */
 function checklistCardHtml(l) {
   const openRows = (items, depth = 1) => items.filter((t) => !t.done).flatMap((t) => [{ ...t, depth }, ...openRows(t.items, depth + 1)]);
-  const rows = openRows(ck.itemTree(l.items));
+  const rows = openRows(ck.itemTree(ck.visibleItems(l.items)));
   // One row over the limit is shown: "1 more" would take the same room.
   const shown = ckExpanded.has(l.id) || rows.length <= CARD_ROWS + 1 ? rows : rows.slice(0, CARD_ROWS);
   const done = ck.doneItems(l.items).length;
@@ -3861,7 +3870,7 @@ function checklistCardHtml(l) {
   return `<li class="ck-card" data-ck-card="${esc(l.id)}">
     <div class="ck-card-head"><span class="drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span>${open('ck-open', esc(l.name))}${l.items.length ? checklistCount(l) : ''}</div>
     ${shown.length ? `<ul data-ck-group="card">${shown.map((i) => `<li class="ck-item ck-depth-${i.depth}${i.items.length ? ' ck-holder' : ''}">${ckRow(i)}</li>`).join('')}</ul>`
-      : `<p class="ck-card-note">${done ? 'Everything is checked' : 'Nothing on it yet'}</p>`}
+      : `<p class="ck-card-note">${done ? 'Everything is checked' : l.items.length ? 'Everything is hidden' : 'Nothing on it yet'}</p>`}
     ${shown.length < rows.length ? `<button type="button" class="ck-card-more" data-act="ck-more" data-ck="${esc(l.id)}">Show ${rows.length - shown.length} more</button>` : ''}
     ${done ? open('ck-card-more', `${done} checked`) : ''}
   </li>`;
@@ -3871,9 +3880,9 @@ function checklistHtml(list) {
   // "+" adds under an item. A checked item without any gets none: uncheck it first.
   const plus = (t) => `<button type="button" class="ck-plus" data-act="ck-under" data-ck="${esc(t.id)}" aria-expanded="${state.checklistUnder === t.id}" aria-label="Add items under ${esc(t.title)}" title="Add items under ${esc(t.title)}">+</button>`;
   const underBox = (t) => (state.checklistUnder !== t.id ? '' : `<div class="cat-add ck-under">
-      <input type="text" data-ck-under value="${esc(state.checklistUnderDraft)}" maxlength="${ck.MAX_ITEM}" placeholder="Add under ${esc(t.title)}" aria-label="Add under ${esc(t.title)}" autocomplete="off">
+      <input type="text" data-ck-under value="${esc(state.checklistUnderDraft)}" maxlength="${ck.MAX_ITEM}" placeholder="Add under ${esc(t.title)}" aria-label="Add under ${esc(t.title)}" aria-describedby="ck-under-note" autocomplete="off">
       ${ckQtyInput('data-ck-under-qty', state.checklistUnderQty, 'Quantity')}<button type="button" class="primary" data-act="ck-under-add">Add</button>
-    </div>`);
+    </div><p class="hint ck-note ck-under-note" id="ck-under-note" role="status" hidden></p>`);
   const sub = (rows) => (rows.length ? `<ul class="ck-sub">${rows.join('')}</ul>` : '');
   // under: which of the items under it show with it (the open ones, or all when it's checked)
   const row = (t, depth, under) => {
@@ -3889,24 +3898,39 @@ function checklistHtml(list) {
     const checked = doneRows(t.items, depth + 1);
     return checked.length ? `<li class="ck-item"><div class="ck-part">${esc(t.title)}</div>${sub(checked)}</li>` : '';
   }).filter(Boolean);
-  const tree = ck.itemTree(list.items);
+  // Everything out of sight, under the names of what still shows. Each can be shown on its own.
+  const hiddenRows = (items, away = false) => items.map((t) => {
+    const under = sub(hiddenRows(t.items, away || t.hidden));
+    if (away || t.hidden) {
+      return `<li class="ck-item"><div class="ck-row" data-ck-item="${esc(t.id)}"><span class="ck-hidden-name">${esc(t.title)}${ckQty(t)}</span><button type="button" class="link" data-act="ck-item-show" aria-label="Show ${esc(t.title)}">Show</button></div>${under}</li>`;
+    }
+    return under && `<li class="ck-item"><div class="ck-part">${esc(t.title)}</div>${under}</li>`;
+  }).filter(Boolean);
+  const tree = ck.itemTree(ck.visibleItems(list.items));
   const open = openRows(tree);
   const done = doneRows(tree);
+  const hidden = hiddenRows(ck.itemTree(list.items));
+  const hiddenCount = ck.countedItems(ck.showAll(list.items)).length - ck.countedItems(list.items).length;
+  const others = [...new Set(sameLists(list).map((l) => labelName(ck.placeOf(l, state.settings.checklistLabels))))];
   return `<div class="ck">
     <div><button type="button" class="link" data-act="ck-back">‹ ${esc(labelName(state.checklistLabel))}</button></div>
     <div class="ck-head ck-list-head"><h2>${esc(list.name)} ${checklistCount(list)}</h2><span class="ck-head-tools">${list.items.length ? '<button type="button" class="link" data-act="ck-copy">Add to label</button>' : ''}<button type="button" class="link" data-act="ck-edit">Edit</button><button type="button" class="link" data-act="ck-delete">Delete list</button></span></div>
     ${checklistAddHtml('ck-add', 'Add an item', ck.MAX_ITEM)}
+    <p class="hint ck-note" id="ck-new-note" role="status" hidden></p>
     ${open.length ? `<ul class="ck-list" data-ck-group="open">${open.join('')}</ul>`
-      : `<p class="empty">${done.length ? 'Everything is checked. Uncheck all to use the list again.' : 'Nothing on this list yet.'}</p>`}
+      : `<p class="empty">${done.length ? 'Everything is checked. Uncheck all to use the list again.' : hidden.length ? 'Everything on this list is hidden.' : 'Nothing on this list yet.'}</p>`}
     ${done.length ? `<div class="ck-head"><h3>Checked <span class="count">${ck.doneItems(list.items).length}</span></h3><button type="button" class="plain" data-act="ck-uncheck-all">Uncheck all</button></div>
     <ul class="ck-list" data-ck-group="done">${done.join('')}</ul>` : ''}
+    ${hidden.length ? `<div class="ck-head"><h3><button type="button" class="ck-fold" data-act="ck-hidden" aria-expanded="${state.checklistHidden}"><span aria-hidden="true">${state.checklistHidden ? '▾' : '▸'}</span> Hidden <span class="count">${Math.max(1, hiddenCount)}</span></button></h3>${state.checklistHidden ? '<button type="button" class="plain" data-act="ck-show-all">Show all</button>' : ''}</div>
+    <ul class="ck-list" data-ck-group="hidden" ${state.checklistHidden ? '' : 'hidden'}>${hidden.join('')}</ul>` : ''}
+    ${others.length ? `<p class="hint">Items you add here also go to ${esc(list.name)} in ${esc(new Intl.ListFormat('en').format(others))}, hidden there until you show them.</p>` : ''}
   </div>`;
 }
 
 function checklistEditHtml(list) {
-  const row = (i, move) => `<div class="ck-edit-row">
+  const row = (i, move) => `<div class="ck-edit-row${i.hidden ? ' ck-is-hidden' : ''}">
         <span class="drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span>
-        <input type="text" data-ck-title value="${esc(i.title)}" maxlength="${ck.MAX_ITEM}" aria-label="Item" autocomplete="off">
+        <input type="text" data-ck-title value="${esc(i.title)}" maxlength="${ck.MAX_ITEM}" aria-label="${i.hidden ? 'Hidden item' : 'Item'}" autocomplete="off">${i.hidden ? '<span class="hint">hidden</span>' : ''}
         ${move}
         <button type="button" class="icon-btn danger-text" data-act="ck-item-delete" aria-label="Delete ${esc(i.title)}" title="Delete this item${i.items?.length ? ' and the ones under it' : ''}">×</button>
       </div>`;
@@ -4042,7 +4066,7 @@ function pickLists() {
     const found = ck.listSources(checklistsAt(id));
     for (const s of found) sources.set(s.key, s);
     return found.length ? [{ heading: labelName(id) }, ...found.map((s) => {
-      const n = ck.countedItems(s.items).length;
+      const n = ck.countedItems(ck.showAll(s.items)).length;
       return { value: s.key, name: s.name, note: [s.within && `on ${s.within}`, `${n} item${n === 1 ? '' : 's'}`, here.has(s.name.toLowerCase()) && 'already one here'].filter(Boolean).join(' · ') };
     })] : [];
   });
@@ -4082,7 +4106,13 @@ function renameChecklist(input) {
   const list = openList();
   const name = ck.cleanName(input.value);
   if (!list || !name) { input.value = list?.name ?? ''; return; }
-  if (name !== list.name) { list.name = name; sync.updateChecklist(list.id, { name }); }
+  if (name !== list.name) {
+    const old = list.name;
+    const had = sameLists(list).length;
+    list.name = name;
+    sync.updateChecklist(list.id, { name });
+    if (had && !sameLists(list).length) toast(`Items you add here won't go to the other ${old} lists any more, as their names differ.`);
+  }
   render();
 }
 function deleteChecklist() {
@@ -4106,11 +4136,52 @@ function addChecklistItem(parent = null) {
   else if (result !== 'empty') { // a quantity with no name yet stays
     state[draft] = '';
     state[qty] = '';
+    if (result === 'shown') toast(`Showing again: ${called}`);
     if (result === 'unchecked') toast(`Back on the list: ${called}`);
     if (result === 'already') toast(`Already on the list: ${called}`);
     changeItems(list.id, () => items);
+    if (result === 'added') for (const l of sameLists(list)) changeItems(l.id, (theirs) => ck.addHidden(theirs, ck.pathOf(items, item.id), item.title));
   }
   render({ force: true });
+}
+/** The other copies of a list: the ones with the same name, in My lists or under any label. */
+const sameLists = (list) => state.checklists.filter((l) => l !== list && l.name.toLowerCase() === list.name.toLowerCase());
+
+/**
+ * While a new item is being typed, show only what's like it, hidden and checked ones too, and say what Add
+ * would do. Done on the page as it is, not by redrawing, so typing isn't disturbed.
+ */
+function filterChecklist() {
+  const list = openList();
+  const root = document.querySelector('#view .ck');
+  const main = root?.querySelector('input[data-ck-new]');
+  if (!list || !main || !root.querySelector('#ck-new-note')) return;
+  const under = root.querySelector('input[data-ck-under]');
+  const box = under?.value.trim() ? under : main;
+  const typed = ck.typedName(box.value);
+  const found = new Set(ck.findItems(list.items, typed).map((i) => i.id));
+  for (const li of root.querySelectorAll('.ck-list li.ck-item')) {
+    li.hidden = !!typed && !li.querySelector('.ck-under, .ck-editor') && ![...li.querySelectorAll('[data-ck-item]')].some((el) => found.has(el.dataset.ckItem));
+  }
+  for (const ul of root.querySelectorAll('ul[data-ck-group]')) {
+    const any = [...ul.children].some((li) => !li.hidden);
+    ul.hidden = typed ? !any : ul.dataset.ckGroup === 'hidden' && !state.checklistHidden;
+    const head = ul.previousElementSibling;
+    if (ul.dataset.ckGroup === 'open' || !head) continue;
+    head.hidden = !!typed && !any;
+    for (const b of head.querySelectorAll('button.plain')) b.hidden = !!typed; // Uncheck all, Show all: they'd change ones not in view
+  }
+  for (const p of root.querySelectorAll('p.empty')) p.hidden = !!typed;
+  const { result, item } = ck.addItem(list.items, box.value, box === under ? state.checklistUnder : null);
+  const says = !typed ? '' : result === 'already' ? `${item.title} is already on this list.`
+    : result === 'unchecked' ? `${item.title} is on this list, checked. Add unchecks it.`
+      : result === 'shown' ? `${item.title} is on this list, hidden. Add shows it again.`
+        : found.size ? 'Is it one of these? If not, Add makes a new one.' : 'Not on this list yet.';
+  for (const [input, note] of [[main, root.querySelector('#ck-new-note')], [under, root.querySelector('#ck-under-note')]]) {
+    if (!note) continue;
+    note.textContent = input === box ? says : '';
+    note.hidden = !note.textContent;
+  }
 }
 /** The + on an item: open its box for adding under it, or close it. */
 function toggleUnder(id) {
@@ -4187,7 +4258,7 @@ function checkChecklistItem(box) {
   }
   if (list) {
     // One that holds others takes them with it: say so, with a way back to how they were.
-    const ids = ck.idsWith(list.items, id);
+    const ids = ck.idsWith(ck.visibleItems(list.items), id);
     const changed = ck.countedItems(list.items).filter((i) => ids.includes(i.id) && i.done !== done).map((i) => i.id);
     changeItems(list.id, (items) => ck.setItemDone(items, id, done));
     if (ids.length > 1) {
@@ -4227,6 +4298,34 @@ function deleteChecklistItem(btn) {
     changeItems(list.id, (items) => ck.restoreItems(items, removed));
     render({ force: true });
   } });
+}
+/** Hide an item on this copy of the list only, with everything under it. */
+function hideChecklistItem(btn) {
+  const id = btn.closest('[data-ck-item]').dataset.ckItem;
+  const list = listOf(btn);
+  const item = list?.items.find((i) => i.id === id);
+  if (!item) return;
+  if (state.checklistUnder && ck.idsWith(list.items, id).includes(state.checklistUnder)) state.checklistUnder = null;
+  changeHidden(list, (items) => ck.hideItem(items, id), `Hidden: ${item.title}`);
+}
+function showChecklistItem(btn) {
+  const id = btn.closest('[data-ck-item]').dataset.ckItem;
+  const list = listOf(btn);
+  const item = list?.items.find((i) => i.id === id);
+  if (!item) return;
+  // Found by typing its name: that's done now.
+  Object.assign(state, { checklistDraft: '', checklistQty: '', checklistUnderDraft: '', checklistUnderQty: '' });
+  changeHidden(list, (items) => ck.showItem(items, id), `Showing again: ${item.title}`);
+}
+function showAllItems() {
+  const list = openList();
+  if (list) changeHidden(list, ck.showAll, 'Showing everything');
+}
+function changeHidden(list, fn, message) {
+  const was = list.items;
+  changeItems(list.id, fn);
+  redrawChecklists();
+  toast(message, { label: 'Undo', run: () => { changeItems(list.id, (items) => ck.putBack(items, was)); redrawChecklists(); } });
 }
 /** → and ← in Edit: put an item under the one above it, or take it back out. */
 function moveChecklistItem(btn, move) {

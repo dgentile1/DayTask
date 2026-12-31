@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  normalizeItems, addItem, setItemDone, setItemsDone, editItem, itemsUnder, cleanQty, removeItem, restoreItems, arrangeItems,
+  normalizeItems, addItem, setItemDone, setItemsDone, editItem, itemsUnder, cleanQty, visibleItems, hideItem, showItem, showAll, putBack, addHidden, pathOf, typedName, findItems, removeItem, restoreItems, arrangeItems,
   placeOf, copyItems, listSources, itemTree, canIndent, indentItem, outdentItem, openItems, doneItems, cleanName, nextSortKey, bySortKey, MAX_ITEMS, MAX_ITEM, MAX_NAME,
 } from '../web/js/core/checklists.js';
 import { enqueue, applyTableOutbox } from '../web/js/core/outbox.js';
@@ -193,6 +193,83 @@ test('quantities: typed with the name, changed, cleared, and kept in copies', ()
   assert.deepEqual([0, 1, 'x', -2, null, 2.4, '12', 5000].map(cleanQty), [null, 1, null, null, null, 2, 12, 999]);
   assert.deepEqual([addItem([], 'Socks', null, '4').item.qty, addItem([], 'Socks x5', null, '4').item.qty, addItem([], 'Socks x5', null, '').item.qty], [4, 4, 5], 'the quantity box wins');
   assert.equal(addItem(r.items, 'socks', null, '1').item.qty, 1);
+});
+
+const seen = (list) => showDeep(itemTree(visibleItems(list)));
+
+test('hiding: out of sight and out of the count, and back where it was', () => {
+  const list = deep('Clothes', '  Cold', '    *gloves', '    hat', '  *socks', 'Passport');
+  const one = hideItem(list, 'hat');
+  assert.deepEqual(seen(one), ['*Clothes', '  *Cold', '    *gloves', '  *socks', 'Passport'], 'the rest under it are checked');
+  assert.deepEqual(show(openItems(one)), ['Passport']);
+  assert.deepEqual(show(doneItems(one)), ['*gloves', '*socks']);
+  assert.deepEqual(showItem(one, 'hat'), list);
+  const group = hideItem(list, 'Cold');
+  assert.deepEqual(seen(group), ['*Clothes', '  *socks', 'Passport']);
+  assert.ok(!group.find((i) => i.id === 'gloves').done, 'hidden things come back unchecked');
+  assert.deepEqual(putBack(group, list), list, 'but Undo puts the check back');
+  assert.deepEqual(seen(setItemDone(one, 'Clothes', false)), ['Clothes', '  Cold', '    gloves', '  socks', 'Passport']);
+  assert.ok(!setItemDone(one, 'Clothes', true).find((i) => i.id === 'hat').done);
+  assert.deepEqual(seen(showAll(hideItem(group, 'Passport'))), ['Clothes', '  Cold', '    gloves', '    hat', '  *socks', 'Passport']);
+});
+
+test('one that holds only hidden items works like one that holds none', () => {
+  let list = hideItem(deep('Socks', '  wool'), 'wool');
+  assert.deepEqual(show(openItems(list)), ['Socks']);
+  list = setItemDone(list, 'Socks', true);
+  assert.deepEqual(show(doneItems(list)), ['*Socks']);
+  assert.deepEqual(seen(showItem(list, 'wool')), ['Socks', '  wool']);
+});
+
+test('showing something under a hidden item brings that back with only this under it', () => {
+  const list = hideItem(deep('Clothes', '  Cold', '    gloves', '    hat', '  socks', 'Passport'), 'Clothes');
+  assert.deepEqual(seen(list), ['Passport']);
+  const some = showItem(list, 'gloves');
+  assert.deepEqual(seen(some), ['Clothes', '  Cold', '    gloves', 'Passport']);
+  assert.deepEqual(seen(showItem(some, 'socks')), ['Clothes', '  Cold', '    gloves', '  socks', 'Passport']);
+  assert.deepEqual(seen(showItem(list, 'Cold')), ['Clothes', '  Cold', '    gloves', '    hat', 'Passport']);
+  assert.deepEqual(seen(showItem(list, 'Clothes')), ['Clothes', '  Cold', '    gloves', '    hat', '  socks', 'Passport']);
+});
+
+test('adding something hidden shows it again', () => {
+  const r = addItem(hideItem(deep('Clothes', '  socks', '  hat'), 'Clothes'), 'Socks x3');
+  assert.deepEqual([r.result, r.item.qty, r.items.length], ['shown', 3, 3]);
+  assert.deepEqual(seen(r.items), ['Clothes', '  socks']);
+});
+
+test('something new on one copy goes to the others hidden, in the same place', () => {
+  const list = deep('Clothes', '  Cold', '    gloves', 'Passport');
+  const r = addItem(list, 'scarf', 'Cold');
+  const path = pathOf(r.items, r.item.id);
+  assert.deepEqual(path, ['Clothes', 'Cold']);
+  const other = addHidden(copyItems(list), path, 'scarf');
+  assert.deepEqual(seen(other), shown(list), 'nothing new in sight');
+  assert.deepEqual(shown(other), ['Clothes', '  Cold', '    gloves', '    scarf', 'Passport']);
+  assert.equal(addHidden(other, path, 'Scarf'), other, 'there already');
+  assert.equal(addHidden(list, [], 'GLOVES'), list, 'there already, under something');
+  const bare = addHidden(items('Passport'), path, 'scarf'); // that copy never had Clothes
+  assert.deepEqual(seen(bare), ['Passport']);
+  assert.deepEqual(seen(showItem(bare, bare[1].id)), ['Passport', 'Clothes', '  Cold', '    scarf']);
+  const full = Array.from({ length: MAX_ITEMS }, (_, i) => ({ id: `i${i}`, title: `Item ${i}`, done: false }));
+  assert.equal(addHidden(full, [], 'one more'), full);
+});
+
+test('hidden items are kept when stored, and a copy starts with everything showing', () => {
+  const list = hideItem(deep('Clothes', '  socks'), 'socks');
+  assert.deepEqual(normalizeItems(JSON.parse(JSON.stringify(list))), list);
+  assert.deepEqual(seen(copyItems(list)), ['Clothes', '  socks']);
+});
+
+test('finding what is there while typing', () => {
+  const list = items('Wool socks', 'Sock liners', 'Toothbrush', 'Sunglasses', 'Bus pass');
+  const find = (t) => show(findItems(list, t));
+  assert.deepEqual(find('so'), ['Wool socks', 'Sock liners']);
+  assert.deepEqual(find('SOCKS'), ['Wool socks', 'Sock liners']);
+  assert.deepEqual(find('toothbrushes'), ['Toothbrush']);
+  assert.deepEqual(find('sock x'), ['Wool socks', 'Sock liners']);
+  assert.deepEqual(find('sock x5'), ['Wool socks', 'Sock liners']);
+  assert.deepEqual(find('  '), []);
+  assert.equal(typedName('Board 2 x 4'), 'Board 2 x 4');
 });
 
 test('a copy is its own list: same items and nesting, new ids, nothing checked, the original untouched', () => {

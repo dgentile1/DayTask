@@ -48,7 +48,7 @@ test('web app and desktop shell each carry a version shown in Settings > About',
   const csproj = readFileSync(`${root}desktop/DayTask.Desktop.csproj`, 'utf8');
   const cs = readFileSync(`${root}desktop/MainForm.cs`, 'utf8');
   const app = readFileSync(`${root}web/js/app.js`, 'utf8');
-  assert.match(web, /export const WEB_VERSION = '\d+\.\d+\.\d+';/);
+  for (const which of ['STAGING', 'LIVE']) assert.match(web, new RegExp(`export const ${which}_VERSION = '\\d+\\.\\d+\\.\\d+';`));
   assert.match(csproj, /<Version>\d+\.\d+\.\d+<\/Version>/);
   assert.match(cs, /type = "shell", version = AppVersion/);   // shell -> page
   assert.match(app, /\$\{esc\(WEB_VERSION\)\}/);                // shown in Settings
