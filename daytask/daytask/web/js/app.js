@@ -124,6 +124,17 @@ function setSubTogglePlace(v) {
   if (!SUB_PLACES.includes(v)) return;
   try { localStorage.setItem(SUB_PLACE_KEY, v); } catch { /* storage unavailable */ }
 }
+// Where the quantity box sits on a checklist item's line. Per device. 'right': lined up on the right;
+// 'after': right after the item's name.
+const QTY_PLACE_KEY = 'daytask.checklistQtyPlace';
+const QTY_PLACES = ['right', 'after'];
+function checklistQtyPlace() {
+  try { const v = localStorage.getItem(QTY_PLACE_KEY); return QTY_PLACES.includes(v) ? v : 'right'; } catch { return 'right'; }
+}
+function setChecklistQtyPlace(v) {
+  if (!QTY_PLACES.includes(v)) return;
+  try { localStorage.setItem(QTY_PLACE_KEY, v); } catch { /* storage unavailable */ }
+}
 // The tabs along the top: which show, and in what order. Per device. Tasks is always first and
 // Settings always last; the others can be hidden or moved. A hidden tab's page still opens from
 // links that lead there (a date opens Calendar); only its tab goes.
@@ -2697,6 +2708,13 @@ function settingsHtml() {
     <p class="hint" style="margin:0">Changes preview right away; Save settings keeps them on all your devices. Colours are adjusted slightly where needed so text stays readable.</p>
     <div><button type="button" class="plain" data-act="color-reset-all">Reset all colors</button></div>
     ${tabsSettingsHtml()}
+    <h2>Checklists</h2>
+    <fieldset class="radio-set">
+      <legend>An item's quantity box goes</legend>
+      ${[['right', 'On the right, lined up'], ['after', "Right after the item's name"]]
+        .map(([v, label]) => `<label><input type="radio" name="checklistQtyPlace" value="${v}" ${checklistQtyPlace() === v ? 'checked' : ''}> ${label}</label>`).join('')}
+    </fieldset>
+    <p class="hint" style="margin:0">Saved on this device only.</p>
     ${host.available ? desktopSettingsHtml() : ''}
 `,
     account: `
@@ -3495,6 +3513,7 @@ function wireView() {
     if (desktopWidth === null) return;
     if (desktopWidth !== undefined) host.setMaxWidth(desktopWidth); // the shell saves it and replies with maxWidth
     if (e.target.elements.subTogglePlace) setSubTogglePlace(e.target.elements.subTogglePlace.value); // this device only
+    if (e.target.elements.checklistQtyPlace) setChecklistQtyPlace(e.target.elements.checklistQtyPlace.value); // this device only
     const tabRows = [...e.target.querySelectorAll('.tab-row')];
     if (tabRows.length) { // this device only
       saveTabPrefs(tabRows.map((li) => li.dataset.tab), new Set(tabRows.filter((li) => !li.querySelector('[data-tab-shown]').checked).map((li) => li.dataset.tab)));
@@ -3793,10 +3812,11 @@ function ckRow(i, more = '') {
       <button type="button" class="primary" data-act="ck-item-done">Done</button>
     </div>`;
   }
-  return `<div class="ck-row" data-ck-item="${id}">
+  const box = i.qty && !i.done;
+  return `<div class="ck-row${box && checklistQtyPlace() === 'after' ? ' qty-after' : ''}" data-ck-item="${id}">
       <label class="ck-tick"><input type="checkbox" class="check" data-ck-done="${id}" ${i.done ? 'checked' : ''} aria-label="${title}"></label>
       <button type="button" class="ck-text" data-act="ck-item-edit" title="Change this item">${title}${i.done ? ckQty(i) : ''}</button>
-      ${i.qty && !i.done ? ckQtyInput('data-ck-qty', i.qty, `Quantity of ${title}`) : ''}${more}<button type="button" class="ck-x" data-act="ck-item-delete" aria-label="Delete ${title}" title="Delete${i.items.length ? ', with everything under it' : ''}">×</button>
+      ${box ? ckQtyInput('data-ck-qty', i.qty, `Quantity of ${title}`) : ''}${more}<button type="button" class="ck-x" data-act="ck-item-delete" aria-label="Delete ${title}" title="Delete${i.items.length ? ', with everything under it' : ''}">×</button>
     </div>`;
 }
 

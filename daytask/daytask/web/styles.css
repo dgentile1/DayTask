@@ -804,6 +804,9 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
 .ck-steps { display: inline-flex; align-items: stretch; gap: 4px; }
 .ck input.ck-qty-box { flex: none; width: 50px; min-width: 0; padding-left: 4px; padding-right: 4px; text-align: center; }
 .ck-row > input.ck-qty-box { width: 44px; padding-top: 4px; padding-bottom: 4px; }
+/* Settings: the box right after the name. What's left of the line goes after the box. */
+.ck-row.qty-after .ck-text { flex: 0 1 auto; }
+.ck-row.qty-after > input.ck-qty-box { margin: 0 auto 0 6px; }
 .ck-card .ck-row > input.ck-qty-box { padding-top: 1px; padding-bottom: 1px; }
 .ck-step { width: 34px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); padding: 0; font-size: 1.15rem; line-height: 1; }
 /* Items under an item: set in, with a line down the side */
