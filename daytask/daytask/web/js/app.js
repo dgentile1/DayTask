@@ -3809,7 +3809,7 @@ const labelsByName = () => [...state.settings.checklistLabels].sort((a, b) => a.
 const checklistsAt = (labelId) => state.checklists.filter((l) => ck.placeOf(l, state.settings.checklistLabels) === labelId);
 const hasQtyAlways = (listId) => state.settings.checklistQtyAlways.includes(listId); // a quantity box on every unchecked item
 const ckQty = (i) => (i.qty ? ` <span class="ck-qty">×${i.qty}</span>` : '');
-const ckQtyInput = (attrs, value, label) => `<input type="text" inputmode="numeric" class="ck-qty-box" ${attrs} value="${esc(value)}" maxlength="3" placeholder="Qty" aria-label="${label}" autocomplete="off">`;
+const ckQtyInput = (attrs, value, label, hint = 'Qty') => `<input type="text" inputmode="numeric" class="ck-qty-box" ${attrs} value="${esc(value)}" maxlength="3" placeholder="${hint}" aria-label="${label}" autocomplete="off">`;
 const CK_HIDE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.6 6.1A9.7 9.7 0 0 1 12 6c5 0 8.5 4 9.5 6a14 14 0 0 1-2.6 3.4M6.3 7.6A14.5 14.5 0 0 0 2.5 12c1 2 4.5 6 9.5 6a9.6 9.6 0 0 0 4.5-1.1M9.9 9.9a3 3 0 0 0 4.2 4.2M4 4l16 16"/></svg>';
 /** An item's line: the box checks it, its name opens it for changes (Delete is there), its quantity is a box (if it has one, or on every item when the list is set to: qtyAlways), the eye hides it. more: what goes before the eye. */
 function ckRow(i, qtyAlways, more = '') {
@@ -3827,7 +3827,7 @@ function ckRow(i, qtyAlways, more = '') {
   return `<div class="ck-row${box && checklistQtyPlace() === 'after' ? ' qty-after' : ''}" data-ck-item="${id}">
       <label class="ck-tick"><input type="checkbox" class="check" data-ck-done="${id}" ${i.done ? 'checked' : ''} aria-label="${title}"></label>
       <button type="button" class="ck-text" data-act="ck-item-edit" title="Change this item">${title}${i.done ? ckQty(i) : ''}</button>
-      ${box ? ckQtyInput('data-ck-qty', i.qty ?? '', `Quantity of ${title}`) : ''}${more}<button type="button" class="ck-hide" data-act="ck-item-hide" aria-label="Hide ${title}" title="Hide${i.items.length ? ', with everything under it' : ''}">${CK_HIDE_ICON}</button>
+      ${box ? ckQtyInput('data-ck-qty', i.qty ?? '', `Quantity of ${title}`, '') : ''}${more}<button type="button" class="ck-hide" data-act="ck-item-hide" aria-label="Hide ${title}" title="Hide${i.items.length ? ', with everything under it' : ''}">${CK_HIDE_ICON}</button>
     </div>`;
 }
 
