@@ -4,7 +4,7 @@
 // label copies it, so each copy can be changed without touching the others.
 // An item can hold others, and those can too, MAX_DEPTH levels in all (Clothes > Cold weather > gloves):
 // `parent` is the id of the item it's under. An item that holds others is checked exactly when all of them are.
-// `qty` is how many (socks ×5); an item without one has none set, and 1 is the same as none.
+// `qty` is how many (socks ×5); an item without one has none set.
 // `items` stays in your own order whether or not they're checked; the page shows the checked ones in a
 // group below, so unchecking puts an item back where it was. Every helper returns a new array.
 
@@ -21,10 +21,10 @@ const sameTitle = (a, b) => a.toLowerCase() === b.toLowerCase();
 
 export const cleanName = (v) => tidy(v, MAX_NAME);
 
-/** A quantity as it's kept: a whole number from 2 up, or null for none. */
+/** A quantity as it's kept: a whole number from 1 up, or null for none (blank, 0, not a number). */
 export function cleanQty(v) {
   const n = Math.min(MAX_QTY, Math.round(Number(v)));
-  return n > 1 ? n : null;
+  return n > 0 ? n : null;
 }
 /** "Socks x5" typed in an add box: the name, and how many. Needs the x right on the number, so "2 x 4" stays a name. */
 export function splitQty(text) {
@@ -107,11 +107,13 @@ export const nextSortKey = (lists) => lists.reduce((max, l) => Math.max(max, l.s
  * Add an item at the end of the list, or of the ones under `parent`. One that's already there isn't
  * added twice: if it was checked, it's unchecked, which is how last week's milk goes back on the
  * grocery list. Adding to the list looks under every item too; adding under one looks only there.
- * "Socks x5" adds socks with a quantity of 5, or changes the quantity of the ones already there.
+ * With a quantity, or typed as "Socks x5", it's added with that, or the one already there is changed to it.
  * @returns {{ items, result: 'added' | 'unchecked' | 'already' | 'full' | 'empty', item? }}
  */
-export function addItem(items, title, parent = null) {
-  const { title: t, qty } = splitQty(tidy(title, MAX_ITEM));
+export function addItem(items, title, parent = null, count = null) {
+  const typed = splitQty(tidy(title, MAX_ITEM));
+  const t = typed.title;
+  const qty = cleanQty(count) ?? typed.qty;
   if (!t) return { items, result: 'empty' };
   const same = items.filter((i) => sameTitle(i.title, t) && (!parent || i.parent === parent));
   const old = same.find((i) => !i.done) || same[0];

@@ -86,6 +86,8 @@ const state = {
   checklistDraft: '',    // half-typed new item or new checklist: a redraw keeps it
   checklistUnder: null,  // id of the item whose "add under it" box is open
   checklistUnderDraft: '',
+  checklistQty: '',      // the quantities beside those two boxes
+  checklistUnderQty: '',
   checklistItem: null,   // id of the item being changed where it is: its name, quantity
   skylightBusy: false,
   skylightResult: null, // { added, skipped, warnings, people, lists } from the last Skylight pull
@@ -3333,6 +3335,7 @@ function wireView() {
     if (el.matches('input[data-notecat-name]')) { renameCategory(el.dataset.notecatName, el); return; }
     if (el.matches('input[data-ck-done]')) { checkChecklistItem(el); return; }
     if (el.closest('.ck-editor')) { saveItemEditor(); return; }
+    if (el.matches('input[data-ck-qty]')) { saveQtyBox(el); return; }
     if (el.matches('input[data-ck-title]')) { renameChecklistItem(el); return; }
     if (el.matches('input[data-ck-name]')) { renameChecklist(el); return; }
     if (el.matches('input[data-ck-label-name]')) { renameLabel(el); return; }
@@ -3407,6 +3410,12 @@ function wireView() {
       if (e.key === 'Enter') { e.preventDefault(); addChecklistItem(state.checklistUnder); }
       if (e.key === 'Escape') toggleUnder(state.checklistUnder);
     }
+    if (e.target.matches('input[data-ck-new-qty]') && e.key === 'Enter') { e.preventDefault(); addChecklistItem(); }
+    if (e.target.matches('input[data-ck-under-qty]') && e.key === 'Enter') { e.preventDefault(); addChecklistItem(state.checklistUnder); }
+    if (e.target.matches('input[data-ck-qty]')) { // leaving it saves it
+      if (e.key === 'Escape') e.target.value = e.target.defaultValue;
+      if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); e.target.blur(); }
+    }
     if (e.target.matches('.ck-editor input')) {
       if (e.key === 'Enter') { e.preventDefault(); saveItemEditor(); closeItemEditor(); }
       if (e.key === 'Escape') closeItemEditor(); // without what's typed in this box
@@ -3465,6 +3474,8 @@ function wireView() {
     if (e.target.matches('input[data-ck-new]')) state.checklistDraft = e.target.value;
     if (e.target.matches('input[data-ck-under]')) state.checklistUnderDraft = e.target.value;
     if (e.target.matches('input[data-ck-label-new]')) state.checklistLabelNew = e.target.value;
+    if (e.target.matches('input[data-ck-new-qty]')) state.checklistQty = e.target.value;
+    if (e.target.matches('input[data-ck-under-qty]')) state.checklistUnderQty = e.target.value;
     if (e.target.matches('textarea[data-note-edit]') && state.noteEdit) state.noteEdit.text = e.target.value; // a redraw keeps the draft
   });
 
@@ -3739,7 +3750,7 @@ function addSubtaskFromInput(input) {
 // it (or Uncheck all). They have nothing to do with tasks: no dates, timers or reminders.
 // Lists show as cards, in My lists or under a label (settings.checklistLabels). Adding a list to a label
 // copies it there, so the copy can be changed without touching the original.
-const CHECKLIST_CLOSED = { checklistOpen: null, checklistEdit: false, checklistDraft: '', checklistUnder: null, checklistUnderDraft: '', checklistItem: null, checklistLabelEdit: false, checklistLabelNew: null };
+const CHECKLIST_CLOSED = { checklistOpen: null, checklistEdit: false, checklistDraft: '', checklistUnder: null, checklistUnderDraft: '', checklistQty: '', checklistUnderQty: '', checklistItem: null, checklistLabelEdit: false, checklistLabelNew: null };
 const openList = () => (state.checklists || []).find((l) => l.id === state.checklistOpen) || null;
 
 function checklistsHtml() {
@@ -3756,7 +3767,7 @@ function checklistsHtml() {
 
 const checklistAddHtml = (act, label, max) => `<div class="cat-add">
     <input type="text" data-ck-new value="${esc(state.checklistDraft)}" maxlength="${max}" placeholder="${label}" aria-label="${label}" autocomplete="off">
-    <button type="button" class="primary" data-act="${act}">Add</button>
+    ${act === 'ck-add' ? ckQtyInput('data-ck-new-qty', state.checklistQty, 'Quantity') : ''}<button type="button" class="primary" data-act="${act}">Add</button>
   </div>`;
 const checklistCount = (list) => {
   const done = ck.doneItems(list.items).length, all = ck.countedItems(list.items).length;
@@ -3769,22 +3780,23 @@ const labelName = (id) => state.settings.checklistLabels.find((l) => l.id === id
 const labelsByName = () => [...state.settings.checklistLabels].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
 const checklistsAt = (labelId) => state.checklists.filter((l) => ck.placeOf(l, state.settings.checklistLabels) === labelId);
 const ckQty = (i) => (i.qty ? ` <span class="ck-qty">×${i.qty}</span>` : '');
-/** An item's line: the box checks it, its name opens it for changes, × deletes it. more: what goes before the ×. */
+const ckQtyInput = (attrs, value, label) => `<input type="text" inputmode="numeric" class="ck-qty-box" ${attrs} value="${esc(value)}" maxlength="3" placeholder="Qty" aria-label="${label}" autocomplete="off">`;
+/** An item's line: the box checks it, its name opens it for changes, its quantity (if it has one) is a box, × deletes it. more: what goes before the ×. */
 function ckRow(i, more = '') {
   const id = esc(i.id), title = esc(i.title);
   if (state.checklistItem === i.id) {
     const step = (by, sign, label) => `<button type="button" class="ck-step" data-act="ck-qty" data-step="${by}" aria-label="${label}">${sign}</button>`;
     return `<div class="ck-row ck-editor" data-ck-item="${id}">
       <input type="text" data-ck-item-title value="${title}" maxlength="${ck.MAX_ITEM}" aria-label="Item" autocomplete="off">
-      <span class="ck-steps">${step(-1, '−', 'One fewer')}<input type="text" inputmode="numeric" data-ck-item-qty value="${i.qty || 1}" maxlength="3" aria-label="Quantity" autocomplete="off">${step(1, '+', 'One more')}</span>
+      <span class="ck-steps">${step(-1, '−', 'One fewer')}${ckQtyInput('data-ck-item-qty', i.qty ?? '', 'Quantity')}${step(1, '+', 'One more')}</span>
       <button type="button" class="plain danger-text" data-act="ck-item-delete">Delete</button>
       <button type="button" class="primary" data-act="ck-item-done">Done</button>
     </div>`;
   }
   return `<div class="ck-row" data-ck-item="${id}">
       <label class="ck-tick"><input type="checkbox" class="check" data-ck-done="${id}" ${i.done ? 'checked' : ''} aria-label="${title}"></label>
-      <button type="button" class="ck-text" data-act="ck-item-edit" title="Change this item">${title}${ckQty(i)}</button>
-      ${more}<button type="button" class="ck-x" data-act="ck-item-delete" aria-label="Delete ${title}" title="Delete${i.items.length ? ', with everything under it' : ''}">×</button>
+      <button type="button" class="ck-text" data-act="ck-item-edit" title="Change this item">${title}${i.done ? ckQty(i) : ''}</button>
+      ${i.qty && !i.done ? ckQtyInput('data-ck-qty', i.qty, `Quantity of ${title}`) : ''}${more}<button type="button" class="ck-x" data-act="ck-item-delete" aria-label="Delete ${title}" title="Delete${i.items.length ? ', with everything under it' : ''}">×</button>
     </div>`;
 }
 
@@ -3840,7 +3852,7 @@ function checklistHtml(list) {
   const plus = (t) => `<button type="button" class="ck-plus" data-act="ck-under" data-ck="${esc(t.id)}" aria-expanded="${state.checklistUnder === t.id}" aria-label="Add items under ${esc(t.title)}" title="Add items under ${esc(t.title)}">+</button>`;
   const underBox = (t) => (state.checklistUnder !== t.id ? '' : `<div class="cat-add ck-under">
       <input type="text" data-ck-under value="${esc(state.checklistUnderDraft)}" maxlength="${ck.MAX_ITEM}" placeholder="Add under ${esc(t.title)}" aria-label="Add under ${esc(t.title)}" autocomplete="off">
-      <button type="button" class="primary" data-act="ck-under-add">Add</button>
+      ${ckQtyInput('data-ck-under-qty', state.checklistUnderQty, 'Quantity')}<button type="button" class="primary" data-act="ck-under-add">Add</button>
     </div>`);
   const sub = (rows) => (rows.length ? `<ul class="ck-sub">${rows.join('')}</ul>` : '');
   // under: which of the items under it show with it (the open ones, or all when it's checked)
@@ -3896,9 +3908,12 @@ function checklistEditHtml(list) {
 
 /** Redraw right away, keeping the cursor in an Add box if that's where it is. */
 function redrawChecklists() {
-  const box = ['input[data-ck-new]', 'input[data-ck-under]'].find((sel) => document.activeElement?.matches(sel));
+  const at = document.activeElement;
+  const qty = at?.matches('input[data-ck-qty]') && `[data-ck-item="${CSS.escape(at.closest('[data-ck-item]').dataset.ckItem)}"] input[data-ck-qty]`;
+  const box = qty || ['input[data-ck-new]', 'input[data-ck-under]', 'input[data-ck-new-qty]', 'input[data-ck-under-qty]', 'input[data-ck-label-new]'].find((sel) => at?.matches(sel));
   if (box) focusAfterRender = box;
   render({ force: true });
+  if (qty) document.querySelector(qty)?.select();
 }
 /** Change a checklist's items here and on the server. False if there was nothing to change. */
 function changeItems(listId, fn) {
@@ -4063,12 +4078,14 @@ function addChecklistItem(parent = null) {
   const list = openList();
   if (!list) return;
   const draft = parent ? 'checklistUnderDraft' : 'checklistDraft';
-  const { items, result, item } = ck.addItem(list.items, state[draft], parent);
+  const qty = parent ? 'checklistUnderQty' : 'checklistQty';
+  const { items, result, item } = ck.addItem(list.items, state[draft], parent, state[qty]);
   focusAfterRender = parent ? 'input[data-ck-under]' : 'input[data-ck-new]'; // ready for the next one
   const called = item && `${item.title}${item.qty ? ` ×${item.qty}` : ''}`;
   if (result === 'full') toast(`A checklist holds ${ck.MAX_ITEMS} items at most.`);
-  else {
+  else if (result !== 'empty') { // a quantity with no name yet stays
     state[draft] = '';
+    state[qty] = '';
     if (result === 'unchecked') toast(`Back on the list: ${called}`);
     if (result === 'already') toast(`Already on the list: ${called}`);
     changeItems(list.id, () => items);
@@ -4079,6 +4096,7 @@ function addChecklistItem(parent = null) {
 function toggleUnder(id) {
   state.checklistUnder = state.checklistUnder === id ? null : id;
   state.checklistUnderDraft = '';
+  state.checklistUnderQty = '';
   if (state.checklistUnder) focusAfterRender = 'input[data-ck-under]';
   render({ force: true });
 }
@@ -4115,9 +4133,19 @@ function closeItemEditor() {
 }
 function stepQty(btn, by) {
   const box = itemEditor().querySelector('[data-ck-item-qty]');
-  box.value = Math.min(ck.MAX_QTY, Math.max(1, (ck.cleanQty(box.value) || 1) + by));
+  box.value = ck.cleanQty((ck.cleanQty(box.value) || 0) + by) ?? ''; // below 1: no quantity
   saveItemEditor();
 }
+/** The quantity box on an item's line. Blank or 0 takes the quantity off; anything that isn't a number is put back. */
+function saveQtyBox(box) {
+  const list = listOf(box);
+  const id = box.closest('[data-ck-item]').dataset.ckItem;
+  const typed = box.value.trim();
+  if (typed && !ck.cleanQty(typed) && Number(typed) !== 0) box.value = list?.items.find((i) => i.id === id)?.qty ?? '';
+  else if (list) changeItems(list.id, (items) => ck.editItem(items, id, { qty: typed }));
+  setTimeout(() => render(), 0); // not now: leaving the box by pressing something mustn't redraw that away first
+}
+document.addEventListener('click', (e) => { if (e.target.matches?.('input[data-ck-qty]')) e.target.select(); }); // so typing replaces it
 document.addEventListener('click', (e) => {
   if (!state.checklistItem || !itemEditor()) return;
   saveItemEditor();

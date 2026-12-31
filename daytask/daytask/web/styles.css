@@ -802,7 +802,9 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
 .ck-editor .primary { margin-left: auto; }
 .ck-card .ck-item:has(> .ck-editor) { padding-left: 0; } /* the card's whole width */
 .ck-steps { display: inline-flex; align-items: stretch; gap: 4px; }
-.ck-steps input { width: 46px; text-align: center; }
+.ck input.ck-qty-box { flex: none; width: 50px; min-width: 0; padding-left: 4px; padding-right: 4px; text-align: center; }
+.ck-row > input.ck-qty-box { width: 44px; padding-top: 4px; padding-bottom: 4px; }
+.ck-card .ck-row > input.ck-qty-box { padding-top: 1px; padding-bottom: 1px; }
 .ck-step { width: 34px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); padding: 0; font-size: 1.15rem; line-height: 1; }
 /* Items under an item: set in, with a line down the side */
 .ck-holder > .ck-row .ck-text, .ck-part { font-weight: 700; }

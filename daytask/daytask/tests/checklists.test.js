@@ -190,7 +190,9 @@ test('quantities: typed with the name, changed, cleared, and kept in copies', ()
   const id = r.item.id;
   assert.equal('qty' in editItem(r.items, id, { qty: '' })[0], false);
   assert.equal(editItem(r.items, id, { title: 'Socks', qty: '3' }), r.items, 'nothing changed: nothing to save');
-  assert.deepEqual([0, 1, 'x', -2, null, 2.4, '12', 5000].map(cleanQty), [null, null, null, null, null, 2, 12, 999]);
+  assert.deepEqual([0, 1, 'x', -2, null, 2.4, '12', 5000].map(cleanQty), [null, 1, null, null, null, 2, 12, 999]);
+  assert.deepEqual([addItem([], 'Socks', null, '4').item.qty, addItem([], 'Socks x5', null, '4').item.qty, addItem([], 'Socks x5', null, '').item.qty], [4, 4, 5], 'the quantity box wins');
+  assert.equal(addItem(r.items, 'socks', null, '1').item.qty, 1);
 });
 
 test('a copy is its own list: same items and nesting, new ids, nothing checked, the original untouched', () => {
