@@ -835,6 +835,9 @@ li.sortable-fallback[data-ck-item] { list-style: none; background: var(--surface
 .ck-edit-items input { flex: 1; min-width: 0; padding: 6px 8px; }
 .ck-rename { display: grid; gap: 3px; font-size: .85rem; color: var(--muted); }
 .ck-rename input { font-size: 1rem; color: var(--ink); }
+.ck-option { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.ck-option .check { padding: 0; }
+.ck-option small { display: block; color: var(--muted); font-size: .82rem; }
 
 /* Days off and yearly holidays */
 .off-item {

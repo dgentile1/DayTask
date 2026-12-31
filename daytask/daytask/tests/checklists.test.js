@@ -299,6 +299,12 @@ test('a list is under its label, or in My lists when that label is gone', () => 
   assert.equal(placeOf({}, labels), null, 'saved before there were labels');
 });
 
+test('lists that always show the quantity box: ids only, each once, none by default', () => {
+  assert.deepEqual(normalizeSettings({}).checklistQtyAlways, []);
+  assert.deepEqual(normalizeSettings({ checklistQtyAlways: 'a' }).checklistQtyAlways, []);
+  assert.deepEqual(normalizeSettings({ checklistQtyAlways: ['a', 'b', 'a', '', null, 7] }).checklistQtyAlways, ['a', 'b']);
+});
+
 test('a new checklist goes after the others', () => {
   assert.equal(nextSortKey([]), 1000);
   const lists = [{ id: 'b', sortKey: 2500, createdAt: '2' }, { id: 'c', sortKey: 1000, createdAt: '3' }, { id: 'a', sortKey: 1000, createdAt: '1' }];

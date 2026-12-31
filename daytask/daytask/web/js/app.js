@@ -136,17 +136,6 @@ function setChecklistQtyPlace(v) {
   if (!QTY_PLACES.includes(v)) return;
   try { localStorage.setItem(QTY_PLACE_KEY, v); } catch { /* storage unavailable */ }
 }
-// Which unchecked checklist items have a quantity box on their line. Per device. 'set': only the ones
-// with a quantity; 'always': every one, empty until a quantity is typed in it.
-const QTY_SHOW_KEY = 'daytask.checklistQtyShow';
-const QTY_SHOWS = ['set', 'always'];
-function checklistQtyShow() {
-  try { const v = localStorage.getItem(QTY_SHOW_KEY); return QTY_SHOWS.includes(v) ? v : 'set'; } catch { return 'set'; }
-}
-function setChecklistQtyShow(v) {
-  if (!QTY_SHOWS.includes(v)) return;
-  try { localStorage.setItem(QTY_SHOW_KEY, v); } catch { /* storage unavailable */ }
-}
 // The tabs along the top: which show, and in what order. Per device. Tasks is always first and
 // Settings always last; the others can be hidden or moved. A hidden tab's page still opens from
 // links that lead there (a date opens Calendar); only its tab goes.
@@ -2723,11 +2712,6 @@ function settingsHtml() {
     ${tabsSettingsHtml()}
     <h2>Checklists</h2>
     <fieldset class="radio-set">
-      <legend>Show the quantity box on</legend>
-      ${[['set', 'Only items with a quantity'], ['always', 'Every unchecked item']]
-        .map(([v, label]) => `<label><input type="radio" name="checklistQtyShow" value="${v}" ${checklistQtyShow() === v ? 'checked' : ''}> ${label}</label>`).join('')}
-    </fieldset>
-    <fieldset class="radio-set">
       <legend>An item's quantity box goes</legend>
       ${[['right', 'On the right, lined up'], ['after', "Right after the item's name"]]
         .map(([v, label]) => `<label><input type="radio" name="checklistQtyPlace" value="${v}" ${checklistQtyPlace() === v ? 'checked' : ''}> ${label}</label>`).join('')}
@@ -3377,6 +3361,7 @@ function wireView() {
     if (el.closest('.ck-editor')) { saveItemEditor(); return; }
     if (el.matches('input[data-ck-qty]')) { saveQtyBox(el); return; }
     if (el.matches('input[data-ck-title]')) { renameChecklistItem(el); return; }
+    if (el.matches('input[data-ck-qty-always]')) { setQtyAlways(state.checklistOpen, el.checked); return; }
     if (el.matches('input[data-ck-name]')) { renameChecklist(el); return; }
     if (el.matches('input[data-ck-label-name]')) { renameLabel(el); return; }
     const id = el.closest('.task')?.dataset.id;
@@ -3538,7 +3523,6 @@ function wireView() {
     if (desktopWidth !== undefined) host.setMaxWidth(desktopWidth); // the shell saves it and replies with maxWidth
     if (e.target.elements.subTogglePlace) setSubTogglePlace(e.target.elements.subTogglePlace.value); // this device only
     if (e.target.elements.checklistQtyPlace) setChecklistQtyPlace(e.target.elements.checklistQtyPlace.value); // this device only
-    if (e.target.elements.checklistQtyShow) setChecklistQtyShow(e.target.elements.checklistQtyShow.value); // this device only
     const tabRows = [...e.target.querySelectorAll('.tab-row')];
     if (tabRows.length) { // this device only
       saveTabPrefs(tabRows.map((li) => li.dataset.tab), new Set(tabRows.filter((li) => !li.querySelector('[data-tab-shown]').checked).map((li) => li.dataset.tab)));
@@ -3823,11 +3807,12 @@ const ckExpanded = new Set(); // cards opened up that way
 const labelName = (id) => state.settings.checklistLabels.find((l) => l.id === id)?.name ?? 'My lists';
 const labelsByName = () => [...state.settings.checklistLabels].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
 const checklistsAt = (labelId) => state.checklists.filter((l) => ck.placeOf(l, state.settings.checklistLabels) === labelId);
+const hasQtyAlways = (listId) => state.settings.checklistQtyAlways.includes(listId); // a quantity box on every unchecked item
 const ckQty = (i) => (i.qty ? ` <span class="ck-qty">×${i.qty}</span>` : '');
 const ckQtyInput = (attrs, value, label) => `<input type="text" inputmode="numeric" class="ck-qty-box" ${attrs} value="${esc(value)}" maxlength="3" placeholder="Qty" aria-label="${label}" autocomplete="off">`;
 const CK_HIDE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.6 6.1A9.7 9.7 0 0 1 12 6c5 0 8.5 4 9.5 6a14 14 0 0 1-2.6 3.4M6.3 7.6A14.5 14.5 0 0 0 2.5 12c1 2 4.5 6 9.5 6a9.6 9.6 0 0 0 4.5-1.1M9.9 9.9a3 3 0 0 0 4.2 4.2M4 4l16 16"/></svg>';
-/** An item's line: the box checks it, its name opens it for changes (Delete is there), its quantity is a box (on every item or only those with one: Settings), the eye hides it. more: what goes before the eye. */
-function ckRow(i, more = '') {
+/** An item's line: the box checks it, its name opens it for changes (Delete is there), its quantity is a box (if it has one, or on every item when the list is set to: qtyAlways), the eye hides it. more: what goes before the eye. */
+function ckRow(i, qtyAlways, more = '') {
   const id = esc(i.id), title = esc(i.title);
   if (state.checklistItem === i.id) {
     const step = (by, sign, label) => `<button type="button" class="ck-step" data-act="ck-qty" data-step="${by}" aria-label="${label}">${sign}</button>`;
@@ -3838,7 +3823,7 @@ function ckRow(i, more = '') {
       <button type="button" class="primary" data-act="ck-item-done">Done</button>
     </div>`;
   }
-  const box = !i.done && (i.qty || checklistQtyShow() === 'always');
+  const box = !i.done && (i.qty || qtyAlways);
   return `<div class="ck-row${box && checklistQtyPlace() === 'after' ? ' qty-after' : ''}" data-ck-item="${id}">
       <label class="ck-tick"><input type="checkbox" class="check" data-ck-done="${id}" ${i.done ? 'checked' : ''} aria-label="${title}"></label>
       <button type="button" class="ck-text" data-act="ck-item-edit" title="Change this item">${title}${i.done ? ckQty(i) : ''}</button>
@@ -3886,7 +3871,7 @@ function checklistCardHtml(l) {
   const open = (cls, text) => `<button type="button" class="${cls}" data-act="ck-open" data-ck="${esc(l.id)}">${text}</button>`;
   return `<li class="ck-card" data-ck-card="${esc(l.id)}">
     <div class="ck-card-head"><span class="drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span>${open('ck-open', esc(l.name))}${l.items.length ? checklistCount(l) : ''}</div>
-    ${shown.length ? `<ul data-ck-group="card">${shown.map((i) => `<li class="ck-item ck-depth-${i.depth}${i.items.length ? ' ck-holder' : ''}">${ckRow(i)}</li>`).join('')}</ul>`
+    ${shown.length ? `<ul data-ck-group="card">${shown.map((i) => `<li class="ck-item ck-depth-${i.depth}${i.items.length ? ' ck-holder' : ''}">${ckRow(i, hasQtyAlways(l.id))}</li>`).join('')}</ul>`
       : `<p class="ck-card-note">${done ? 'Everything is checked' : l.items.length ? 'Everything is hidden' : 'Nothing on it yet'}</p>`}
     ${shown.length < rows.length ? `<button type="button" class="ck-card-more" data-act="ck-more" data-ck="${esc(l.id)}">Show ${rows.length - shown.length} more</button>` : ''}
     ${done ? open('ck-card-more', `${done} checked`) : ''}
@@ -3905,7 +3890,7 @@ function checklistHtml(list) {
   const row = (t, depth, under) => {
     const holds = t.items.length > 0;
     const more = (holds ? checklistCount({ items: ck.itemsUnder(list.items, t.id) }) : '') + (depth < ck.MAX_DEPTH && (holds || !t.done) ? plus(t) : '');
-    return `<li class="ck-item${t.done ? ' done' : ''}${holds ? ' ck-holder' : ''}">${ckRow(t, more)}${sub(under(t.items, depth + 1))}${underBox(t)}</li>`;
+    return `<li class="ck-item${t.done ? ' done' : ''}${holds ? ' ck-holder' : ''}">${ckRow(t, hasQtyAlways(list.id), more)}${sub(under(t.items, depth + 1))}${underBox(t)}</li>`;
   };
   const openRows = (items, depth = 1) => items.filter((t) => !t.done).map((t) => row(t, depth, openRows));
   const allRows = (items, depth) => items.map((t) => row(t, depth, allRows));
@@ -3961,6 +3946,7 @@ function checklistEditHtml(list) {
   return `<div class="ck">
     <div class="ck-head"><h2>Edit list</h2><button type="button" class="primary" data-act="ck-edit">Done</button></div>
     <label class="ck-rename">Name<input type="text" data-ck-name value="${esc(list.name)}" maxlength="${ck.MAX_NAME}" autocomplete="off"></label>
+    <label class="ck-option"><input type="checkbox" class="check" data-ck-qty-always ${hasQtyAlways(list.id) ? 'checked' : ''}><span>Always show the quantity box<small>Off: only items with a quantity have one</small></span></label>
     ${tree.length ? `<ul class="ck-list ck-edit-items">${rows(tree).join('')}</ul>
     <p class="hint">Drag to reorder. → puts an item under the one above it, ← takes it back out.</p>` : ''}
     <div><button type="button" class="danger" data-act="ck-delete">Delete list</button></div>
@@ -3991,16 +3977,26 @@ function openChecklist(id) {
   render({ force: true });
   window.scrollTo(0, 0);
 }
-/** A new list where you're looking (My lists or a label), at the end. */
-function createChecklist(name, items, labelId) {
+/** Turn the quantity box on every item of a list on or off. Kept in your settings, so it's the same on all your devices. */
+function setQtyAlways(listId, on) {
+  if (on === hasQtyAlways(listId)) return;
+  const ids = state.settings.checklistQtyAlways.filter((id) => id !== listId);
+  const next = normalizeSettings({ ...state.settings, checklistQtyAlways: on ? [...ids, listId] : ids });
+  state.settings = next;
+  guarded(() => db.saveSettings(next));
+}
+/** A new list where you're looking (My lists or a label), at the end. copyOf: the id of the list it's a copy of, to show quantities the same way. */
+function createChecklist(name, items, labelId, copyOf = null) {
   const list = { id: entryId(), name, items, labelId, sortKey: ck.nextSortKey(state.checklists), createdAt: new Date().toISOString() };
   state.checklists.push(list);
   sync.insertChecklist({ ...list });
+  if (hasQtyAlways(copyOf)) setQtyAlways(list.id, true);
   return list;
 }
 function removeChecklist(id) {
   state.checklists = state.checklists.filter((l) => l.id !== id);
   sync.deleteChecklist(id);
+  setQtyAlways(id, false); // nothing left behind in your settings
 }
 function addChecklist() {
   const name = ck.cleanName(state.checklistDraft);
@@ -4091,7 +4087,7 @@ function pickLists() {
   openCkDialog({
     title: `Add to ${labelName(at)}`, rows, text: "Each one is copied, with nothing checked. Changing a copy doesn't change the original.",
     go: (keys) => {
-      const added = keys.map((k) => sources.get(k)).map((s) => createChecklist(s.name, ck.copyItems(s.items), at));
+      const added = keys.map((k) => sources.get(k)).map((s) => createChecklist(s.name, ck.copyItems(s.items), at, s.listId));
       if (!added.length) return;
       render({ force: true });
       toast(`Added ${added.length === 1 ? added[0].name : `${added.length} lists`}`, { label: 'Undo', run: () => { for (const l of added) removeChecklist(l.id); render({ force: true }); } });
@@ -4112,7 +4108,7 @@ function pickLabels() {
       const made = name ? ensureLabel(name) : null;
       const to = [...new Set([...ids.map((id) => id || null), ...(made ? [made] : [])])];
       if (!to.length) return;
-      for (const id of to) createChecklist(list.name, ck.copyItems(list.items), id);
+      for (const id of to) createChecklist(list.name, ck.copyItems(list.items), id, list.id);
       render({ force: true });
       toast(`Added ${list.name} to ${to.length === 1 ? labelName(to[0]) : `${to.length} labels`}`, { label: 'Show', run: () => showLabel(to[0]) });
     },
