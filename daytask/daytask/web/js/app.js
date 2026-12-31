@@ -136,6 +136,17 @@ function setChecklistQtyPlace(v) {
   if (!QTY_PLACES.includes(v)) return;
   try { localStorage.setItem(QTY_PLACE_KEY, v); } catch { /* storage unavailable */ }
 }
+// Which unchecked checklist items have a quantity box on their line. Per device. 'set': only the ones
+// with a quantity; 'always': every one, empty until a quantity is typed in it.
+const QTY_SHOW_KEY = 'daytask.checklistQtyShow';
+const QTY_SHOWS = ['set', 'always'];
+function checklistQtyShow() {
+  try { const v = localStorage.getItem(QTY_SHOW_KEY); return QTY_SHOWS.includes(v) ? v : 'set'; } catch { return 'set'; }
+}
+function setChecklistQtyShow(v) {
+  if (!QTY_SHOWS.includes(v)) return;
+  try { localStorage.setItem(QTY_SHOW_KEY, v); } catch { /* storage unavailable */ }
+}
 // The tabs along the top: which show, and in what order. Per device. Tasks is always first and
 // Settings always last; the others can be hidden or moved. A hidden tab's page still opens from
 // links that lead there (a date opens Calendar); only its tab goes.
@@ -2712,6 +2723,11 @@ function settingsHtml() {
     ${tabsSettingsHtml()}
     <h2>Checklists</h2>
     <fieldset class="radio-set">
+      <legend>Show the quantity box on</legend>
+      ${[['set', 'Only items with a quantity'], ['always', 'Every unchecked item']]
+        .map(([v, label]) => `<label><input type="radio" name="checklistQtyShow" value="${v}" ${checklistQtyShow() === v ? 'checked' : ''}> ${label}</label>`).join('')}
+    </fieldset>
+    <fieldset class="radio-set">
       <legend>An item's quantity box goes</legend>
       ${[['right', 'On the right, lined up'], ['after', "Right after the item's name"]]
         .map(([v, label]) => `<label><input type="radio" name="checklistQtyPlace" value="${v}" ${checklistQtyPlace() === v ? 'checked' : ''}> ${label}</label>`).join('')}
@@ -3522,6 +3538,7 @@ function wireView() {
     if (desktopWidth !== undefined) host.setMaxWidth(desktopWidth); // the shell saves it and replies with maxWidth
     if (e.target.elements.subTogglePlace) setSubTogglePlace(e.target.elements.subTogglePlace.value); // this device only
     if (e.target.elements.checklistQtyPlace) setChecklistQtyPlace(e.target.elements.checklistQtyPlace.value); // this device only
+    if (e.target.elements.checklistQtyShow) setChecklistQtyShow(e.target.elements.checklistQtyShow.value); // this device only
     const tabRows = [...e.target.querySelectorAll('.tab-row')];
     if (tabRows.length) { // this device only
       saveTabPrefs(tabRows.map((li) => li.dataset.tab), new Set(tabRows.filter((li) => !li.querySelector('[data-tab-shown]').checked).map((li) => li.dataset.tab)));
@@ -3809,7 +3826,7 @@ const checklistsAt = (labelId) => state.checklists.filter((l) => ck.placeOf(l, s
 const ckQty = (i) => (i.qty ? ` <span class="ck-qty">×${i.qty}</span>` : '');
 const ckQtyInput = (attrs, value, label) => `<input type="text" inputmode="numeric" class="ck-qty-box" ${attrs} value="${esc(value)}" maxlength="3" placeholder="Qty" aria-label="${label}" autocomplete="off">`;
 const CK_HIDE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.6 6.1A9.7 9.7 0 0 1 12 6c5 0 8.5 4 9.5 6a14 14 0 0 1-2.6 3.4M6.3 7.6A14.5 14.5 0 0 0 2.5 12c1 2 4.5 6 9.5 6a9.6 9.6 0 0 0 4.5-1.1M9.9 9.9a3 3 0 0 0 4.2 4.2M4 4l16 16"/></svg>';
-/** An item's line: the box checks it, its name opens it for changes (Delete is there), its quantity (if it has one) is a box, the eye hides it. more: what goes before the eye. */
+/** An item's line: the box checks it, its name opens it for changes (Delete is there), its quantity is a box (on every item or only those with one: Settings), the eye hides it. more: what goes before the eye. */
 function ckRow(i, more = '') {
   const id = esc(i.id), title = esc(i.title);
   if (state.checklistItem === i.id) {
@@ -3821,11 +3838,11 @@ function ckRow(i, more = '') {
       <button type="button" class="primary" data-act="ck-item-done">Done</button>
     </div>`;
   }
-  const box = i.qty && !i.done;
+  const box = !i.done && (i.qty || checklistQtyShow() === 'always');
   return `<div class="ck-row${box && checklistQtyPlace() === 'after' ? ' qty-after' : ''}" data-ck-item="${id}">
       <label class="ck-tick"><input type="checkbox" class="check" data-ck-done="${id}" ${i.done ? 'checked' : ''} aria-label="${title}"></label>
       <button type="button" class="ck-text" data-act="ck-item-edit" title="Change this item">${title}${i.done ? ckQty(i) : ''}</button>
-      ${box ? ckQtyInput('data-ck-qty', i.qty, `Quantity of ${title}`) : ''}${more}<button type="button" class="ck-hide" data-act="ck-item-hide" aria-label="Hide ${title}" title="Hide${i.items.length ? ', with everything under it' : ''}">${CK_HIDE_ICON}</button>
+      ${box ? ckQtyInput('data-ck-qty', i.qty ?? '', `Quantity of ${title}`) : ''}${more}<button type="button" class="ck-hide" data-act="ck-item-hide" aria-label="Hide ${title}" title="Hide${i.items.length ? ', with everything under it' : ''}">${CK_HIDE_ICON}</button>
     </div>`;
 }
 
