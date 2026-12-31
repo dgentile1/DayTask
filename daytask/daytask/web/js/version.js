@@ -4,7 +4,7 @@
 import { DAYTASK_CONFIG } from '../config.js';
 
 export const STAGING_VERSION = '1.44.0'; // goes up with each push to staging
-export const LIVE_VERSION = '1.35.0';    // goes up once per release to main, however many staging versions are in it
+export const LIVE_VERSION = '1.36.0';    // goes up once per release to main, however many staging versions are in it
 
 export const versionFor = (config) => (config.staging ? STAGING_VERSION : LIVE_VERSION);
 export const WEB_VERSION = versionFor(DAYTASK_CONFIG);
