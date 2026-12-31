@@ -3889,7 +3889,7 @@ function checklistHtml(list) {
   // under: which of the items under it show with it (the open ones, or all when it's checked)
   const row = (t, depth, under) => {
     const holds = t.items.length > 0;
-    const more = (holds ? checklistCount({ items: ck.itemsUnder(list.items, t.id) }) : '') + (depth < ck.MAX_DEPTH && (holds || !t.done) ? plus(t) : '');
+    const more = depth < ck.MAX_DEPTH && (holds || !t.done) ? plus(t) : '';
     return `<li class="ck-item${t.done ? ' done' : ''}${holds ? ' ck-holder' : ''}">${ckRow(t, hasQtyAlways(list.id), more)}${sub(under(t.items, depth + 1))}${underBox(t)}</li>`;
   };
   const openRows = (items, depth = 1) => items.filter((t) => !t.done).map((t) => row(t, depth, openRows));
