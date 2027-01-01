@@ -3962,7 +3962,9 @@ function checklistHtml(list) {
   const done = doneRows(tree);
   const hidden = hiddenRows(ck.itemTree(list.items));
   const hiddenCount = ck.countedItems(ck.showAll(list.items)).length - ck.countedItems(list.items).length;
-  const others = [...new Set(sameLists(list).map((l) => labelName(ck.placeOf(l, state.settings.checklistLabels))))];
+  const others = sameLists(list);
+  const inAll = others.some((l) => !labelOf(l));
+  const onLabels = new Intl.ListFormat('en').format([...new Set(others.filter(labelOf).map((l) => labelName(labelOf(l))))]);
   return `<div class="ck">
     <div><button type="button" class="link" data-act="ck-back">‹ ${esc(state.checklistLabel ? labelName(state.checklistLabel) : 'Checklists')}</button></div>
     <div class="ck-head ck-list-head"><h2>${esc(list.name)} ${checklistCount(list)}</h2><span class="ck-head-tools">${list.items.length ? '<button type="button" class="link" data-act="ck-copy">Add to label</button>' : ''}<button type="button" class="link" data-act="ck-edit">Edit</button><button type="button" class="link" data-act="ck-delete">Delete list</button></span></div>
@@ -3974,7 +3976,7 @@ function checklistHtml(list) {
     <ul class="ck-list" data-ck-group="done">${done.join('')}</ul>` : ''}
     ${hidden.length ? `<div class="ck-head"><h3><button type="button" class="ck-fold" data-act="ck-hidden" aria-expanded="${state.checklistHidden}"><span aria-hidden="true">${state.checklistHidden ? '▾' : '▸'}</span> Hidden <span class="count">${Math.max(1, hiddenCount)}</span></button></h3>${state.checklistHidden ? '<button type="button" class="plain" data-act="ck-show-all">Show all</button>' : ''}</div>
     <ul class="ck-list" data-ck-group="hidden" ${state.checklistHidden ? '' : 'hidden'}>${hidden.join('')}</ul>` : ''}
-    ${others.length ? `<p class="hint">Items you add here also go to ${esc(list.name)} in ${esc(new Intl.ListFormat('en').format(others))}, hidden there until you show them.</p>` : ''}
+    ${others.length ? `<p class="hint">Items you add here also go to ${esc(list.name)} in ${inAll ? `All checklists${onLabels ? `. They go to ${esc(onLabels)} too` : '.'}` : esc(onLabels)}${onLabels ? ', hidden there until you show them.' : ''}</p>` : ''}
   </div>`;
 }
 
@@ -4246,11 +4248,13 @@ function addChecklistItem(parent = null) {
     if (result === 'unchecked') toast(`Back on the list: ${called}`);
     if (result === 'already') toast(`Already on the list: ${called}`);
     changeItems(list.id, () => items);
-    if (result === 'added') for (const l of sameLists(list)) changeItems(l.id, (theirs) => ck.addHidden(theirs, ck.pathOf(items, item.id), item.title));
+    if (result === 'added') for (const l of sameLists(list)) changeItems(l.id, (theirs) => ck.shareItem(theirs, ck.pathOf(items, item.id), item.title, !!labelOf(l))); // All checklists has everything; a label only what you show there
   }
   render({ force: true });
 }
 /** The other copies of a list: the ones with the same name, in All checklists or under any label. */
+/** The id of the label a list is on, or null: it's in All checklists. */
+const labelOf = (list) => ck.placeOf(list, state.settings.checklistLabels);
 const sameLists = (list) => state.checklists.filter((l) => l !== list && l.name.toLowerCase() === list.name.toLowerCase());
 
 /**

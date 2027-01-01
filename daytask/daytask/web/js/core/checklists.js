@@ -2,7 +2,7 @@
 // A checklist is { id, name, items: [{ id, title, done, qty?, hidden?, parent? }], labelId, sortKey, createdAt }.
 // It's in one place: under a label (Cabin Trip Packing), or in All checklists (labelId null). Adding a list to a
 // label copies it, so each copy can be changed without touching the others. Lists with the same name are
-// copies of each other: an item added to one is added to the rest too, hidden (addHidden).
+// copies of each other: an item added to one is added to the rest too (shareItem): showing in All checklists, hidden on labels.
 // An item can hold others, and those can too, MAX_DEPTH levels in all (Clothes > Cold weather > gloves):
 // `parent` is the id of the item it's under. An item that holds others is checked exactly when all of them are.
 // `qty` is how many (socks ×5); an item without one has none set.
@@ -170,10 +170,10 @@ export function pathOf(items, id) {
   return names;
 }
 /**
- * Something new on one copy of a list, for another copy: added hidden, under the items named in `path`
- * (made too, hidden, if they aren't there). One that's there already stays as it is, hidden or not.
+ * Something new on one copy of a list, for another copy: added, hidden or showing, under the items named in `path`
+ * (made too, the same way, if they aren't there). One that's there already stays as it is, hidden or not.
  */
-export function addHidden(items, path, title) {
+export function shareItem(items, path, title, hidden) {
   if (!path.length && items.some((i) => sameTitle(i.title, title))) return items;
   const next = [...items];
   let parent = null;
@@ -181,14 +181,14 @@ export function addHidden(items, path, title) {
   for (const name of path) {
     let at = next.find((i) => sameTitle(i.title, name) && (i.parent ?? null) === parent) || next.find((i) => sameTitle(i.title, name));
     if (!at) {
-      at = { id: newId(), title: name, done: false, ...(made ? {} : { hidden: true }), ...(parent ? { parent } : {}) };
+      at = { id: newId(), title: name, done: false, ...(hidden && !made ? { hidden: true } : {}), ...(parent ? { parent } : {}) };
       next.push(at);
       made = true; // what goes under it is out of sight with it, and comes back with it
     }
     parent = at.id;
   }
   if (next.some((i) => sameTitle(i.title, title) && (i.parent ?? null) === parent)) return items;
-  next.push({ id: newId(), title, done: false, ...(made ? {} : { hidden: true }), ...(parent ? { parent } : {}) });
+  next.push({ id: newId(), title, done: false, ...(hidden && !made ? { hidden: true } : {}), ...(parent ? { parent } : {}) });
   return next.length > MAX_ITEMS ? items : settle(next);
 }
 

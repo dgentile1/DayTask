@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  normalizeItems, addItem, setItemDone, setItemsDone, editItem, itemsUnder, cleanQty, visibleItems, hideItem, showItem, showAll, putBack, addHidden, pathOf, typedName, findItems, similarLists, removeItem, restoreItems, arrangeItems,
+  normalizeItems, addItem, setItemDone, setItemsDone, editItem, itemsUnder, cleanQty, visibleItems, hideItem, showItem, showAll, putBack, shareItem, pathOf, typedName, findItems, similarLists, removeItem, restoreItems, arrangeItems,
   placeOf, copyItems, itemTree, canIndent, indentItem, outdentItem, openItems, doneItems, cleanName, nextSortKey, bySortKey, parsePasted, MAX_ITEMS, MAX_ITEM, MAX_NAME,
 } from '../web/js/core/checklists.js';
 import { enqueue, applyTableOutbox } from '../web/js/core/outbox.js';
@@ -240,16 +240,22 @@ test('something new on one copy goes to the others hidden, in the same place', (
   const r = addItem(list, 'scarf', 'Cold');
   const path = pathOf(r.items, r.item.id);
   assert.deepEqual(path, ['Clothes', 'Cold']);
-  const other = addHidden(copyItems(list), path, 'scarf');
+  const other = shareItem(copyItems(list), path, 'scarf', true);
   assert.deepEqual(seen(other), shown(list), 'nothing new in sight');
   assert.deepEqual(shown(other), ['Clothes', '  Cold', '    gloves', '    scarf', 'Passport']);
-  assert.equal(addHidden(other, path, 'Scarf'), other, 'there already');
-  assert.equal(addHidden(list, [], 'GLOVES'), list, 'there already, under something');
-  const bare = addHidden(items('Passport'), path, 'scarf'); // that copy never had Clothes
+  assert.equal(shareItem(other, path, 'Scarf', true), other, 'there already');
+  assert.equal(shareItem(list, [], 'GLOVES', true), list, 'there already, under something');
+  const bare = shareItem(items('Passport'), path, 'scarf', true); // that copy never had Clothes
   assert.deepEqual(seen(bare), ['Passport']);
   assert.deepEqual(seen(showItem(bare, bare[1].id)), ['Passport', 'Clothes', '  Cold', '    scarf']);
+  // In All checklists it shows, unless it's there already or under something hidden there.
+  assert.deepEqual(seen(shareItem(copyItems(list), path, 'scarf', false)), ['Clothes', '  Cold', '    gloves', '    scarf', 'Passport']);
+  assert.deepEqual(seen(shareItem(items('Passport'), path, 'scarf', false)), ['Passport', 'Clothes', '  Cold', '    scarf']);
+  assert.equal(shareItem(other, path, 'scarf', false), other, 'hidden there: stays hidden');
+  const away = hideItem(list, 'Cold');
+  assert.deepEqual(seen(shareItem(away, path, 'scarf', false)), seen(away));
   const full = Array.from({ length: MAX_ITEMS }, (_, i) => ({ id: `i${i}`, title: `Item ${i}`, done: false }));
-  assert.equal(addHidden(full, [], 'one more'), full);
+  assert.equal(shareItem(full, [], 'one more', true), full);
 });
 
 test('hidden items are kept when stored, and a copy starts with everything showing', () => {
