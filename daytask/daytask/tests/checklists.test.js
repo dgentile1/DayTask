@@ -281,7 +281,7 @@ test('a copy is its own list: same items and nesting, new ids, nothing checked, 
   assert.deepEqual(list, before);
 });
 
-test('a list is under its label, or in My lists when that label is gone', () => {
+test('a list is under its label, or in All checklists when that label is gone', () => {
   const { checklistLabels: labels } = normalizeSettings({ checklistLabels: [{ id: 'cabin', name: ' Cabin  Trip ' }, { id: 'x', name: 'cabin trip' }, { id: 'y', name: '' }] });
   assert.deepEqual(labels, [{ id: 'cabin', name: 'Cabin Trip' }]);
   assert.equal(placeOf({ labelId: 'cabin' }, labels), 'cabin');

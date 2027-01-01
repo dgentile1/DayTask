@@ -78,9 +78,10 @@ const state = {
   // Checklists tab (lists you keep and reuse). null: can't be used, and checklistsError says why.
   checklists: null,
   checklistsError: null, // 'setup': the database doesn't have what they need yet
-  checklistLabel: null,  // id of the label being shown; null is My lists
+  checklistLabel: null,  // id of the label being shown; null is the page with all of them
   checklistLabelEdit: false, // renaming or deleting that label
-  checklistLabelNew: null,   // name being typed for a new label; null when its box is closed
+  checklistLabelNew: '',     // name being typed for a new label
+  checklistPaneOpen: false,  // phone: the folded All checklists pane is open
   checklistOpen: null,   // id of the one being looked at
   checklistEdit: false,  // renaming, reordering and deleting in it
   checklistDraft: '',    // half-typed new item or new checklist: a redraw keeps it
@@ -3275,10 +3276,7 @@ function wireView() {
       case 'granola-window-close': closeGranolaWindow(); break;
       case 'ck-list-add': addChecklist(); break;
       case 'ck-label': showLabel(btn.dataset.ck || null); break;
-      case 'ck-label-new':
-        state.checklistLabelNew = state.checklistLabelNew === null ? '' : null;
-        if (state.checklistLabelNew !== null) focusAfterRender = 'input[data-ck-label-new]';
-        render({ force: true }); break;
+      case 'ck-pane': state.checklistPaneOpen = !state.checklistPaneOpen; focusAfterRender = '[data-act="ck-pane"]'; render({ force: true }); break;
       case 'ck-label-add': addLabelFromBox(); break;
       case 'ck-label-edit': state.checklistLabelEdit = !state.checklistLabelEdit; render({ force: true }); break;
       case 'ck-label-delete': deleteLabel(); break;
@@ -3448,7 +3446,7 @@ function wireView() {
     }
     if (e.target.matches('input[data-ck-label-new]')) {
       if (e.key === 'Enter') { e.preventDefault(); addLabelFromBox(); }
-      if (e.key === 'Escape') { state.checklistLabelNew = null; render({ force: true }); }
+      if (e.key === 'Escape') state.checklistLabelNew = e.target.value = '';
     }
     if (e.target.matches('input[data-ck-title], input[data-ck-name], input[data-ck-label-name]') && e.key === 'Enter') { e.preventDefault(); e.target.blur(); } // blur saves it
     if (e.target.matches('textarea[data-note-edit]') && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveNoteEdit(); }
@@ -3776,9 +3774,9 @@ function addSubtaskFromInput(input) {
 // ---------------------------------------------------------------- Checklists tab
 // Lists you keep and reuse. Checking an item off moves it to Checked; it stays there until you uncheck
 // it (or Uncheck all). They have nothing to do with tasks: no dates, timers or reminders.
-// Lists show as cards, in My lists or under a label (settings.checklistLabels). Adding a list to a label
+// A list is in All checklists or under a label (settings.checklistLabels). Adding a list to a label
 // copies it there, so the copy can be changed without touching the original.
-const CHECKLIST_CLOSED = { checklistOpen: null, checklistEdit: false, checklistDraft: '', checklistUnder: null, checklistUnderDraft: '', checklistQty: '', checklistUnderQty: '', checklistItem: null, checklistHidden: false, checklistLabelEdit: false, checklistLabelNew: null };
+const CHECKLIST_CLOSED = { checklistOpen: null, checklistEdit: false, checklistDraft: '', checklistUnder: null, checklistUnderDraft: '', checklistQty: '', checklistUnderQty: '', checklistItem: null, checklistHidden: false, checklistLabelEdit: false, checklistLabelNew: '', checklistPaneOpen: false };
 const openList = () => (state.checklists || []).find((l) => l.id === state.checklistOpen) || null;
 
 function checklistsHtml() {
@@ -3802,7 +3800,7 @@ const checklistCount = (list) => {
   return `<span class="ck-count${done && done === all ? ' all-done' : ''}" aria-label="${done} of ${all} checked">${done}/${all}</span>`;
 };
 
-const labelName = (id) => state.settings.checklistLabels.find((l) => l.id === id)?.name ?? 'My lists';
+const labelName = (id) => state.settings.checklistLabels.find((l) => l.id === id)?.name ?? 'All checklists';
 const labelsByName = () => [...state.settings.checklistLabels].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
 const checklistsAt = (labelId) => state.checklists.filter((l) => ck.placeOf(l, state.settings.checklistLabels) === labelId);
 const hasQtyAlways = (listId) => state.settings.checklistQtyAlways.includes(listId); // a quantity box on every unchecked item
@@ -3830,34 +3828,56 @@ function ckRow(i, qtyAlways, more = '') {
     </div>`;
 }
 
+/** The tab's first page: your checklists in a pane on the left (a dropdown on a phone), as on Notes, and your labels beside it. */
 function allChecklistsHtml() {
   if (state.checklistLabel && !state.settings.checklistLabels.some((l) => l.id === state.checklistLabel)) state.checklistLabel = null; // deleted elsewhere
-  const at = state.checklistLabel;
-  const lists = checklistsAt(at);
-  const chip = (id, name) => `<button type="button" class="ck-chip" data-act="ck-label" data-ck="${esc(id || '')}" aria-pressed="${id === at}">${esc(name)}</button>`;
-  const checked = lists.some((l) => ck.doneItems(l.items).length);
-  const empty = at ? 'Nothing here yet. Add lists you already have, or start a new one.'
-    : 'Make lists you use again, like Clothes or Groceries. Then make a label, like Cabin Trip, and add lists to it: each gets its own copy there.';
-  return `<div class="ck">
-    <nav class="ck-labels" aria-label="Labels">
-      ${chip(null, 'My lists')}${labelsByName().map((l) => chip(l.id, l.name)).join('')}
-      <button type="button" class="ck-chip add" data-act="ck-label-new" aria-expanded="${state.checklistLabelNew !== null}">+ Label</button>
+  if (state.checklistLabel) return labelHtml(state.checklistLabel);
+  const lists = checklistsAt(null);
+  const open = state.checklistPaneOpen || !lists.length; // nothing in it yet: show where to start
+  const labels = labelsByName().map((l) => ({ ...l, items: checklistsAt(l.id).flatMap((c) => c.items) }));
+  return `<div class="notes-shell ck-home"><div class="notes-grid">
+    <nav class="notes-pane${open ? ' open' : ''}" aria-label="All checklists">
+      <div class="notes-pane-head">
+        <h2>All checklists</h2>
+        <button type="button" class="notes-pane-toggle" data-act="ck-pane" aria-expanded="${open}">
+          <span class="cat-name">All checklists</span><span class="count">${lists.length}</span><span class="chev" aria-hidden="true">▾</span>
+        </button>
+      </div>
+      <div class="notes-cats">
+        ${lists.length ? `<ul class="ck-all" data-ck-sort>${lists.map((l) => `<li data-ck-card="${esc(l.id)}"><span class="drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span><button type="button" class="notes-cat" data-act="ck-open" data-ck="${esc(l.id)}"><span class="cat-name">${esc(l.name)}</span>${l.items.length ? checklistCount(l) : ''}</button></li>`).join('')}</ul>`
+          : '<p class="why">Make lists you use again, like Clothes or Groceries.</p>'}
+        ${checklistAddHtml('ck-list-add', 'New list', ck.MAX_NAME)}
+        <div><button type="button" class="plain" data-act="ck-paste">Paste a list</button></div>
+      </div>
     </nav>
-    ${state.checklistLabelNew === null ? '' : `<div class="cat-add">
-      <input type="text" data-ck-label-new value="${esc(state.checklistLabelNew)}" maxlength="${MAX_NOTE_CATEGORY_LENGTH}" placeholder="New label, like Cabin Trip Packing" aria-label="New label" autocomplete="off">
-      <button type="button" class="primary" data-act="ck-label-add">Add</button>
-    </div>`}
-    ${!at ? '' : state.checklistLabelEdit ? `<div class="ck-label-edit">
+    <section class="notes-main" aria-label="Labels">
+      <div class="ck-head"><h2>Labels</h2></div>
+      <div class="cat-add">
+        <input type="text" data-ck-label-new value="${esc(state.checklistLabelNew)}" maxlength="${MAX_NOTE_CATEGORY_LENGTH}" placeholder="New label" aria-label="New label" autocomplete="off">
+        <button type="button" class="primary" data-act="ck-label-add">Add</button>
+      </div>
+      ${labels.length ? `<ul class="ck-label-list">${labels.map((l) => `<li class="ck-card"><button type="button" class="ck-open" data-act="ck-label" data-ck="${esc(l.id)}">${esc(l.name)}</button>${l.items.length ? checklistCount(l) : ''}</li>`).join('')}</ul>`
+        : '<p class="empty">No labels yet. Make one, like Cabin Trip, and add lists to it: each gets its own copy there.</p>'}
+    </section>
+  </div></div>`;
+}
+
+/** A label's own page: the lists under it. */
+function labelHtml(at) {
+  const lists = checklistsAt(at);
+  return `<div class="ck">
+    <div><button type="button" class="link" data-act="ck-label">‹ Checklists</button></div>
+    ${state.checklistLabelEdit ? `<div class="ck-label-edit">
       <label class="ck-rename">Label name<input type="text" data-ck-label-name value="${esc(labelName(at))}" maxlength="${MAX_NOTE_CATEGORY_LENGTH}" autocomplete="off"></label>
       <div class="ck-tools"><button type="button" class="danger" data-act="ck-label-delete">Delete label</button><button type="button" class="primary" data-act="ck-label-edit">Done</button></div>
     </div>` : `<div class="ck-head"><h2>${esc(labelName(at))} ${lists.length ? checklistCount({ items: lists.flatMap((l) => l.items) }) : ''}</h2><button type="button" class="link" data-act="ck-label-edit">Edit label</button></div>`}
     ${checklistAddHtml('ck-list-add', 'New list', ck.MAX_NAME)}
     <div class="ck-tools">
-      ${at ? '<button type="button" class="plain" data-act="ck-pick">Add lists you have</button>' : ''}
+      <button type="button" class="plain" data-act="ck-pick">Add lists you have</button>
       <button type="button" class="plain" data-act="ck-paste">Paste a list</button>
-      ${at && checked ? '<button type="button" class="plain" data-act="ck-label-uncheck">Uncheck all</button>' : ''}
+      ${lists.some((l) => ck.doneItems(l.items).length) ? '<button type="button" class="plain" data-act="ck-label-uncheck">Uncheck all</button>' : ''}
     </div>
-    ${lists.length ? `<ul class="ck-cards">${lists.map(checklistCardHtml).join('')}</ul>` : `<p class="empty">${empty}</p>`}
+    ${lists.length ? `<ul class="ck-cards" data-ck-sort>${lists.map(checklistCardHtml).join('')}</ul>` : '<p class="empty">Nothing here yet. Add lists you already have, or start a new one.</p>'}
   </div>`;
 }
 
@@ -3903,7 +3923,7 @@ function checklistHtml(list) {
   const hiddenCount = ck.countedItems(ck.showAll(list.items)).length - ck.countedItems(list.items).length;
   const others = [...new Set(sameLists(list).map((l) => labelName(ck.placeOf(l, state.settings.checklistLabels))))];
   return `<div class="ck">
-    <div><button type="button" class="link" data-act="ck-back">‹ ${esc(labelName(state.checklistLabel))}</button></div>
+    <div><button type="button" class="link" data-act="ck-back">‹ ${esc(state.checklistLabel ? labelName(state.checklistLabel) : 'Checklists')}</button></div>
     <div class="ck-head ck-list-head"><h2>${esc(list.name)} ${checklistCount(list)}</h2><span class="ck-head-tools">${list.items.length ? '<button type="button" class="link" data-act="ck-copy">Add to label</button>' : ''}<button type="button" class="link" data-act="ck-edit">Edit</button><button type="button" class="link" data-act="ck-delete">Delete list</button></span></div>
     ${checklistAddHtml('ck-add', 'Add an item', ck.MAX_ITEM)}
     <p class="hint ck-note" id="ck-new-note" role="status" hidden></p>
@@ -3973,7 +3993,7 @@ function setQtyAlways(listId, on) {
   state.settings = next;
   guarded(() => db.saveSettings(next));
 }
-/** A new list where you're looking (My lists or a label), at the end. copyOf: the id of the list it's a copy of, to show quantities the same way. */
+/** A new list where you're looking (All checklists or a label), at the end. copyOf: the id of the list it's a copy of, to show quantities the same way. */
 function createChecklist(name, items, labelId, copyOf = null) {
   const list = { id: entryId(), name, items, labelId, sortKey: ck.nextSortKey(state.checklists), createdAt: new Date().toISOString() };
   state.checklists.push(list);
@@ -3995,9 +4015,11 @@ function addChecklist() {
 }
 
 // ---- labels
-function showLabel(id) {
-  Object.assign(state, CHECKLIST_CLOSED, { checklistLabel: id });
+/** A label's page, or (null) the one with all of them. pane: with All checklists unfolded on a phone. */
+function showLabel(id, pane = false) {
+  Object.assign(state, CHECKLIST_CLOSED, { checklistLabel: id, checklistPaneOpen: pane });
   render({ force: true });
+  window.scrollTo(0, 0);
 }
 function saveLabels(list) {
   const next = normalizeSettings({ ...state.settings, checklistLabels: list });
@@ -4098,7 +4120,7 @@ function pasteList() {
   dlg.returnValue = ''; // Escape keeps the last one
   dlg.showModal();
 }
-/** On a label: pick lists from My lists and other labels to copy here. */
+/** On a label: pick lists from All checklists and other labels to copy here. */
 function pickLists() {
   const at = state.checklistLabel;
   const here = new Set(checklistsAt(at).map((l) => l.name.toLowerCase()));
@@ -4136,7 +4158,7 @@ function pickLabels() {
       if (!to.length) return;
       for (const id of to) createChecklist(list.name, ck.copyItems(list.items), id, list.id);
       render({ force: true });
-      toast(`Added ${list.name} to ${to.length === 1 ? labelName(to[0]) : `${to.length} labels`}`, { label: 'Show', run: () => showLabel(to[0]) });
+      toast(`Added ${list.name} to ${to.length === 1 ? labelName(to[0]) : `${to.length} labels`}`, { label: 'Show', run: () => showLabel(to[0], !to[0]) });
     },
   });
 }
@@ -4183,7 +4205,7 @@ function addChecklistItem(parent = null) {
   }
   render({ force: true });
 }
-/** The other copies of a list: the ones with the same name, in My lists or under any label. */
+/** The other copies of a list: the ones with the same name, in All checklists or under any label. */
 const sameLists = (list) => state.checklists.filter((l) => l !== list && l.name.toLowerCase() === list.name.toLowerCase());
 
 /**
@@ -4383,7 +4405,7 @@ function initChecklistSortables(root) {
     },
     ...options,
   });
-  const cards = root.querySelector('ul.ck-cards');
+  const cards = root.querySelector('ul[data-ck-sort]');
   sortable(cards, () => {
     const ids = [...cards.children].map((li) => li.dataset.ckCard);
     for (const l of state.checklists) { // only the ones in this place: order means nothing between places
@@ -5338,7 +5360,7 @@ async function main() {
     b.addEventListener('click', () => {
       if (state.noteEdit && !leaveNoteEdit()) return; // unsaved edits: stay
       if (b.dataset.view === 'notes' && state.view === 'notes') state.noteOpen = null; // Notes again: back to the list
-      if (b.dataset.view === 'checklists' && state.view === 'checklists') Object.assign(state, CHECKLIST_CLOSED);
+      if (b.dataset.view === 'checklists' && state.view === 'checklists') Object.assign(state, CHECKLIST_CLOSED, { checklistLabel: null });
       switchView(b.dataset.view);
       render();
     });

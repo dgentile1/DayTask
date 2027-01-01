@@ -759,17 +759,19 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
 .ck-head-tools, .ck-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .ck-tools { justify-content: space-between; }
 .ck-label-edit { display: grid; gap: 8px; }
-.ck-labels { display: flex; flex-wrap: wrap; gap: 6px; }
-.ck-chip {
-  border: 1px solid var(--line); border-radius: 999px; background: var(--surface); padding: 6px 13px; font-size: .92rem;
-  max-width: 100%; overflow-wrap: anywhere;
-}
-.ck-chip[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--paper); font-weight: 700; }
-.ck-chip.add { background: none; border-style: dashed; color: var(--muted); }
 /* Lists as cards: two columns where there's room, each card as tall as what's on it */
 .ck-cards { list-style: none; margin: 0; padding: 0; columns: 2 240px; column-gap: 10px; }
 .ck-card { display: flex; align-items: center; gap: 6px; break-inside: avoid; margin: 0 0 10px; padding: 0 10px 0 6px; list-style: none; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
 .ck-open { flex: 1; min-width: 0; text-align: left; border: 0; background: none; padding: 11px 0; font-weight: 700; overflow-wrap: anywhere; }
+.ck-label-list { list-style: none; margin: 0; padding: 0; }
+.ck-label-list .ck-card { padding-left: 14px; }
+/* The pane of all checklists: the Notes one, with handles to reorder and a box to add */
+.ck-all { list-style: none; margin: 0 0 6px; padding: 0; }
+.ck-all li { display: flex; align-items: center; }
+.ck-all .notes-cat { flex: 1; width: auto; }
+.ck-home .notes-cats { gap: 8px; }
+.ck-home .why { margin: 4px 6px 0; }
+.ck-home .ck-head h2 { margin: 0; }
 /* Picking lists for a label, or labels for a list */
 .ck-pick { display: grid; gap: 2px; margin: 0 -6px 14px; padding: 0 6px; max-height: 50vh; overflow-y: auto; }
 .ck-pick h3 { margin: 8px 0 2px; font-size: .85rem; color: var(--muted); }

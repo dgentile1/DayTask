@@ -1,6 +1,6 @@
 // Checklists: lists you keep and reuse (groceries, packing). Checking an item off never removes it.
 // A checklist is { id, name, items: [{ id, title, done, qty?, hidden?, parent? }], labelId, sortKey, createdAt }.
-// It's in one place: under a label (Cabin Trip Packing), or in My lists (labelId null). Adding a list to a
+// It's in one place: under a label (Cabin Trip Packing), or in All checklists (labelId null). Adding a list to a
 // label copies it, so each copy can be changed without touching the others. Lists with the same name are
 // copies of each other: an item added to one is added to the rest too, hidden (addHidden).
 // An item can hold others, and those can too, MAX_DEPTH levels in all (Clothes > Cold weather > gloves):
@@ -118,7 +118,7 @@ export function normalizeItems(list) {
 
 export const bySortKey = (a, b) => a.sortKey - b.sortKey || String(a.createdAt).localeCompare(String(b.createdAt));
 
-/** The label a list is under. One whose label is gone counts as being in My lists, so it's never lost. */
+/** The label a list is under. One whose label is gone counts as being in All checklists, so it's never lost. */
 export const placeOf = (list, labels) => (labels.some((l) => l.id === list.labelId) ? list.labelId : null);
 
 /** A list's items for a copy of it: new ids (the copy is its own list), nothing checked and nothing hidden. */
