@@ -770,11 +770,20 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
 .ck-all li { display: flex; align-items: center; }
 .ck-all .notes-cat { flex: 1; width: auto; }
 .ck-home .notes-cats { gap: 8px; }
-.ck-new { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-bottom: 6px; }
-.ck-new .hint { margin: 0; }
-.ck-new-btn { flex: none; align-self: stretch; }
-.ck-similar { list-style: none; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: var(--radius); max-height: 40vh; overflow-y: auto; }
-.ck-similar small { color: var(--muted); }
+.ck-home .hint { margin: 0; padding: 0 2px; }
+.ck-home .cat-name small { color: var(--muted); font-weight: 400; }
+/* The box that finds or adds a checklist. On a phone the lists unfold under it, and its arrow shows or hides them. */
+.ck-find { display: flex; gap: 8px; }
+.ck-combo { position: relative; flex: 1; min-width: 0; }
+.ck-combo input { width: 100%; }
+.ck-chev { display: none; position: absolute; inset: 0 0 0 auto; width: 42px; border: 0; background: none; color: var(--muted); padding: 0; }
+.ck-chev span { display: inline-block; transition: transform .15s; }
+.ck-chev[aria-expanded="true"] span { transform: rotate(180deg); }
+@container notes (max-width: 559px) {
+  .ck-home .notes-pane-head h2 { display: block; font-size: 1.15rem; text-transform: none; letter-spacing: 0; color: inherit; }
+  .ck-combo input { padding-right: 42px; }
+  .ck-chev { display: block; }
+}
 .ck-home .ck-head h2 { margin: 0; }
 /* Picking lists for a label, or labels for a list */
 .ck-pick { display: grid; gap: 2px; margin: 0 -6px 14px; padding: 0 6px; max-height: 50vh; overflow-y: auto; }
