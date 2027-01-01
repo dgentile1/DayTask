@@ -770,7 +770,11 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
 .ck-all li { display: flex; align-items: center; }
 .ck-all .notes-cat { flex: 1; width: auto; }
 .ck-home .notes-cats { gap: 8px; }
-.ck-home .why { margin: 4px 6px 0; }
+.ck-new { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-bottom: 6px; }
+.ck-new .hint { margin: 0; }
+.ck-new-btn { flex: none; align-self: stretch; }
+.ck-similar { list-style: none; margin: 0; padding: 4px; border: 1px solid var(--line); border-radius: var(--radius); max-height: 40vh; overflow-y: auto; }
+.ck-similar small { color: var(--muted); }
 .ck-home .ck-head h2 { margin: 0; }
 /* Picking lists for a label, or labels for a list */
 .ck-pick { display: grid; gap: 2px; margin: 0 -6px 14px; padding: 0 6px; max-height: 50vh; overflow-y: auto; }

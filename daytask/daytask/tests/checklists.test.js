@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  normalizeItems, addItem, setItemDone, setItemsDone, editItem, itemsUnder, cleanQty, visibleItems, hideItem, showItem, showAll, putBack, addHidden, pathOf, typedName, findItems, removeItem, restoreItems, arrangeItems,
+  normalizeItems, addItem, setItemDone, setItemsDone, editItem, itemsUnder, cleanQty, visibleItems, hideItem, showItem, showAll, putBack, addHidden, pathOf, typedName, findItems, similarLists, removeItem, restoreItems, arrangeItems,
   placeOf, copyItems, itemTree, canIndent, indentItem, outdentItem, openItems, doneItems, cleanName, nextSortKey, bySortKey, parsePasted, MAX_ITEMS, MAX_ITEM, MAX_NAME,
 } from '../web/js/core/checklists.js';
 import { enqueue, applyTableOutbox } from '../web/js/core/outbox.js';
@@ -317,6 +317,18 @@ test('pasting other kinds of lists', () => {
   for (const nothing of ['', ' \n\n', null]) assert.deepEqual(parsePasted(nothing), { name: '', items: [], left: 0 });
   const many = parsePasted(Array.from({ length: MAX_ITEMS + 3 }, (_, i) => `[ ] item ${i}a`).join('\n'));
   assert.deepEqual([many.items.length, many.left], [MAX_ITEMS, 3]);
+});
+
+test('naming a new checklist finds the ones like it, the same name first', () => {
+  const lists = ['Beach Clothes', 'Technology', 'Clothes', 'Car', 'Camera Gear', 'Food'].map((name) => ({ name }));
+  const find = (t) => similarLists(lists, t).map((l) => l.name);
+  assert.deepEqual(find('clothes'), ['Clothes', 'Beach Clothes']);
+  assert.deepEqual(find('te'), ['Technology'], 'from the first letters');
+  assert.deepEqual(find('Technologies'), ['Technology']);
+  assert.deepEqual(find('Winter clothing'), ['Beach Clothes', 'Clothes']);
+  assert.deepEqual(find('foods'), ['Food']);
+  assert.deepEqual(find('Camp'), []);
+  assert.deepEqual([find('  '), find('Games')], [[], []]);
 });
 
 test('a new checklist goes after the others', () => {

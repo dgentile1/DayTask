@@ -237,6 +237,23 @@ export function findItems(items, text) {
   return q ? items.filter((i) => i.title.toLowerCase().includes(stem)) : [];
 }
 
+/**
+ * The lists with a name like what's typed, the same name first, so you can see one is there before making it
+ * again. Words match by how they start, so "Technologies" finds Technology and "Clothing" finds Clothes.
+ */
+export function similarLists(lists, text) {
+  const q = cleanName(text).toLowerCase();
+  if (!q) return [];
+  const words = (v) => v.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2);
+  const alike = (a, b) => {
+    const short = Math.min(a.length, b.length), need = short > 5 ? short - 2 : short;
+    return a.slice(0, need) === b.slice(0, need);
+  };
+  const same = (l) => l.name.toLowerCase() === q;
+  const found = lists.filter((l) => l.name.toLowerCase().includes(q) || words(q).some((a) => words(l.name).some((b) => alike(a, b))));
+  return [...found.filter(same), ...found.filter((l) => !same(l))];
+}
+
 /** The ids of an item and everything under it. */
 export const idsWith = (items, id) => [id, ...itemsUnder(items, id).map((i) => i.id)];
 /** Check or uncheck an item, with everything under it that shows. */
