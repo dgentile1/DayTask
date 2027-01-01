@@ -127,20 +127,6 @@ export function copyItems(items) {
   return items.map(({ hidden, ...i }) => ({ ...i, id: ids.get(i.id), done: false, ...(i.parent ? { parent: ids.get(i.parent) } : {}) }));
 }
 
-/**
- * What can be added to a label: every list with something on it, and every item that holds others
- * (Clothes, on an older Packing list), which comes along as a list of its own.
- * @returns {{ key, name, items, listId, within }[]}  within: the name of the list it's an item on, or null
- */
-export function listSources(lists) {
-  return lists.filter((l) => l.items.length).flatMap((l) => [
-    { key: l.id, name: l.name, items: l.items, listId: l.id, within: null },
-    ...l.items.map((t) => ({ t, under: itemsUnder(l.items, t.id) })).filter((x) => x.under.length).map(({ t, under }) => ({
-      key: `${l.id}/${t.id}`, name: tidy(t.title, MAX_NAME), items: settle(under), listId: l.id, within: l.name,
-    })),
-  ]);
-}
-
 /** Where a new checklist goes: after the others. */
 export const nextSortKey = (lists) => lists.reduce((max, l) => Math.max(max, l.sortKey), 0) + 1000;
 

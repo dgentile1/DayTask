@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   normalizeItems, addItem, setItemDone, setItemsDone, editItem, itemsUnder, cleanQty, visibleItems, hideItem, showItem, showAll, putBack, addHidden, pathOf, typedName, findItems, removeItem, restoreItems, arrangeItems,
-  placeOf, copyItems, listSources, itemTree, canIndent, indentItem, outdentItem, openItems, doneItems, cleanName, nextSortKey, bySortKey, parsePasted, MAX_ITEMS, MAX_ITEM, MAX_NAME,
+  placeOf, copyItems, itemTree, canIndent, indentItem, outdentItem, openItems, doneItems, cleanName, nextSortKey, bySortKey, parsePasted, MAX_ITEMS, MAX_ITEM, MAX_NAME,
 } from '../web/js/core/checklists.js';
 import { enqueue, applyTableOutbox } from '../web/js/core/outbox.js';
 import { normalizeSettings } from '../web/js/core/schedule.js';
@@ -162,8 +162,6 @@ test('three levels: checks go all the way down and up, and only the innermost it
   assert.deepEqual(restoreItems(left, removed), list);
   const copy = copyItems(list);
   assert.deepEqual(shown(copy), shown(list));
-  assert.deepEqual(listSources([{ id: 'p', name: 'Packing', items: list }]).map((s) => [s.name, shown(s.items)[0]]),
-    [['Packing', 'Clothes'], ['Clothes', 'Cold'], ['Cold', 'gloves']]);
 });
 
 test('three levels: moving in and out, and never a fourth', () => {
@@ -281,14 +279,6 @@ test('a copy is its own list: same items and nesting, new ids, nothing checked, 
   const changed = addItem(removeItem(copy, copy[1].id).items, 'swimsuit', copy[0].id).items;
   assert.deepEqual(showTree(changed), ['Clothes: shirts, swimsuit', 'Passport']);
   assert.deepEqual(list, before);
-});
-
-test('what can be added to a label: lists, and items that hold others', () => {
-  const lists = [{ id: 'p', name: 'Packing', items: nested('Clothes: socks, *shirts', 'Passport') }, { id: 'e', name: 'Empty', items: [] }, { id: 'g', name: 'Gear', items: items('lantern') }];
-  const found = listSources(lists);
-  assert.deepEqual(found.map((s) => [s.name, s.within, s.listId]), [['Packing', null, 'p'], ['Clothes', 'Packing', 'p'], ['Gear', null, 'g']]);
-  assert.deepEqual(showTree(copyItems(found[1].items)), ['socks', 'shirts'], 'on their own, not under Clothes any more');
-  assert.equal(new Set(found.map((s) => s.key)).size, 3);
 });
 
 test('a list is under its label, or in My lists when that label is gone', () => {

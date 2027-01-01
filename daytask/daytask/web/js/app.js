@@ -4117,20 +4117,18 @@ function pasteList() {
 function pickLists() {
   const at = state.checklistLabel;
   const here = new Set(checklistsAt(at).map((l) => l.name.toLowerCase()));
-  const sources = new Map();
   const rows = [null, ...labelsByName().map((l) => l.id)].filter((id) => id !== at).flatMap((id) => {
-    const found = ck.listSources(checklistsAt(id));
-    for (const s of found) sources.set(s.key, s);
-    return found.length ? [{ heading: labelName(id) }, ...found.map((s) => {
-      const n = ck.countedItems(ck.showAll(s.items)).length;
-      return { value: s.key, name: s.name, note: [s.within && `on ${s.within}`, `${n} item${n === 1 ? '' : 's'}`, here.has(s.name.toLowerCase()) && 'already one here'].filter(Boolean).join(' · ') };
+    const found = checklistsAt(id).filter((l) => l.items.length);
+    return found.length ? [{ heading: labelName(id) }, ...found.map((l) => {
+      const n = ck.countedItems(ck.showAll(l.items)).length;
+      return { value: l.id, name: l.name, note: [`${n} item${n === 1 ? '' : 's'}`, here.has(l.name.toLowerCase()) && 'already one here'].filter(Boolean).join(' · ') };
     })] : [];
   });
   if (!rows.length) { toast('No other lists with anything on them yet.'); return; }
   openCkDialog({
     title: `Add to ${labelName(at)}`, rows, text: "Each one is copied, with nothing checked. Changing a copy doesn't change the original.",
-    go: (keys) => {
-      const added = keys.map((k) => sources.get(k)).map((s) => createChecklist(s.name, ck.copyItems(s.items), at, s.listId));
+    go: (ids) => {
+      const added = ids.map((id) => state.checklists.find((l) => l.id === id)).filter(Boolean).map((l) => createChecklist(l.name, ck.copyItems(l.items), at, l.id));
       if (!added.length) return;
       render({ force: true });
       toast(`Added ${added.length === 1 ? added[0].name : `${added.length} lists`}`, { label: 'Undo', run: () => { for (const l of added) removeChecklist(l.id); render({ force: true }); } });
