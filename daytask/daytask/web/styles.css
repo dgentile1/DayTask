@@ -785,9 +785,12 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
   .ck-chev { display: block; }
 }
 .ck-home .ck-head h2 { margin: 0; }
-/* Picking lists for a label, or labels for a list */
+.ck-plus-mark { flex: none; width: 24px; text-align: center; color: var(--muted); font-size: 1.2rem; line-height: 1; }
+/* A label's page: its name over the box and its lists. On a phone its name is heading enough. */
+.ck-label-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+@container notes (max-width: 559px) { .ck-label-page .notes-pane-head { display: none; } }
+/* Picking labels for a list */
 .ck-pick { display: grid; gap: 2px; margin: 0 -6px 14px; padding: 0 6px; max-height: 50vh; overflow-y: auto; }
-.ck-pick h3 { margin: 8px 0 2px; font-size: .85rem; color: var(--muted); }
 .ck-pick label { display: flex; align-items: flex-start; gap: 10px; padding: 7px 0; cursor: pointer; }
 .ck-pick label .check { padding: 0; }
 .ck-pick label span { min-width: 0; overflow-wrap: anywhere; }
