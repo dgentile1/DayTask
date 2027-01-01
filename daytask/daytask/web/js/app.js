@@ -3809,22 +3809,23 @@ const labelName = (id) => state.settings.checklistLabels.find((l) => l.id === id
 const labelsByName = () => [...state.settings.checklistLabels].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
 const checklistsAt = (labelId) => state.checklists.filter((l) => ck.placeOf(l, state.settings.checklistLabels) === labelId);
 const hasQtyAlways = (listId) => state.settings.checklistQtyAlways.includes(listId); // a quantity box on every unchecked item
-const ckQty = (i) => (i.qty ? ` <span class="ck-qty">×${i.qty}</span>` : '');
+// An item that holds others shows no quantity: the ones under it have their own. One it had before is kept, and shows again when nothing is under it.
+const ckQty = (i) => (i.qty && !i.items.length ? ` <span class="ck-qty">×${i.qty}</span>` : '');
 const ckQtyInput = (attrs, value, label, hint = 'Qty') => `<input type="text" inputmode="numeric" class="ck-qty-box" ${attrs} value="${esc(value)}" maxlength="3" placeholder="${hint}" aria-label="${label}" autocomplete="off">`;
 const CK_HIDE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.6 6.1A9.7 9.7 0 0 1 12 6c5 0 8.5 4 9.5 6a14 14 0 0 1-2.6 3.4M6.3 7.6A14.5 14.5 0 0 0 2.5 12c1 2 4.5 6 9.5 6a9.6 9.6 0 0 0 4.5-1.1M9.9 9.9a3 3 0 0 0 4.2 4.2M4 4l16 16"/></svg>';
-/** An item's line: the box checks it, its name opens it for changes (Delete is there), its quantity is a box (if it has one, or on every item when the list is set to: qtyAlways), the eye hides it. more: what goes before the eye. */
+/** An item's line: the box checks it, its name opens it for changes (Delete is there), its quantity is a box (if it has one, or on every item when the list is set to: qtyAlways; never on one that holds others), the eye hides it. more: what goes before the eye. */
 function ckRow(i, qtyAlways, more = '') {
   const id = esc(i.id), title = esc(i.title);
   if (state.checklistItem === i.id) {
     const step = (by, sign, label) => `<button type="button" class="ck-step" data-act="ck-qty" data-step="${by}" aria-label="${label}">${sign}</button>`;
     return `<div class="ck-row ck-editor" data-ck-item="${id}">
       <input type="text" data-ck-item-title value="${title}" maxlength="${ck.MAX_ITEM}" aria-label="Item" autocomplete="off">
-      <span class="ck-steps">${step(-1, '−', 'One fewer')}${ckQtyInput('data-ck-item-qty', i.qty ?? '', 'Quantity')}${step(1, '+', 'One more')}</span>
+      ${i.items.length ? '' : `<span class="ck-steps">${step(-1, '−', 'One fewer')}${ckQtyInput('data-ck-item-qty', i.qty ?? '', 'Quantity')}${step(1, '+', 'One more')}</span>`}
       <button type="button" class="plain danger-text" data-act="ck-item-delete">Delete</button>
       <button type="button" class="primary" data-act="ck-item-done">Done</button>
     </div>`;
   }
-  const box = !i.done && (i.qty || qtyAlways);
+  const box = !i.done && !i.items.length && (i.qty || qtyAlways);
   return `<div class="ck-row${box && checklistQtyPlace() === 'after' ? ' qty-after' : ''}" data-ck-item="${id}">
       <label class="ck-tick"><input type="checkbox" class="check" data-ck-done="${id}" ${i.done ? 'checked' : ''} aria-label="${title}"></label>
       <button type="button" class="ck-text" data-act="ck-item-edit" title="Change this item">${title}${i.done ? ckQty(i) : ''}</button>
@@ -4268,8 +4269,8 @@ function saveItemEditor() {
   const list = el && state.checklistItem && listOf(el);
   if (!list) return;
   const title = el.querySelector('[data-ck-item-title]').value;
-  const qty = el.querySelector('[data-ck-item-qty]').value;
-  changeItems(list.id, (items) => ck.editItem(items, el.dataset.ckItem, { title, qty }));
+  const qty = el.querySelector('[data-ck-item-qty]'); // none on an item that holds others
+  changeItems(list.id, (items) => ck.editItem(items, el.dataset.ckItem, { title, ...(qty ? { qty: qty.value } : {}) }));
 }
 function closeItemEditor() {
   const id = state.checklistItem;
