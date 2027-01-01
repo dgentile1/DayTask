@@ -768,17 +768,8 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
 .ck-chip.add { background: none; border-style: dashed; color: var(--muted); }
 /* Lists as cards: two columns where there's room, each card as tall as what's on it */
 .ck-cards { list-style: none; margin: 0; padding: 0; columns: 2 240px; column-gap: 10px; }
-.ck-card { break-inside: avoid; margin: 0 0 10px; padding: 0 0 6px; list-style: none; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
-.ck-card ul { list-style: none; margin: 0; padding: 0; }
-.ck-card-head { display: flex; align-items: center; gap: 6px; padding: 0 10px 0 6px; }
-.ck-open { flex: 1; min-width: 0; text-align: left; border: 0; background: none; padding: 11px 0 8px; font-weight: 700; overflow-wrap: anywhere; }
-.ck-card .ck-tick { padding: 6px 10px 6px 12px; }
-.ck-card .ck-text { padding: 5px 0; }
-.ck-card .ck-depth-2 { padding-left: 24px; }
-.ck-card .ck-depth-3 { padding-left: 48px; }
-.ck-card-note { margin: 0; padding: 2px 12px 6px; color: var(--muted); font-size: .9rem; }
-.ck-card-more { display: block; width: 100%; border: 0; background: none; padding: 6px 12px; text-align: left; color: var(--muted); font-size: .88rem; }
-.ck-card-more:hover { color: var(--ink); text-decoration: underline; }
+.ck-card { display: flex; align-items: center; gap: 6px; break-inside: avoid; margin: 0 0 10px; padding: 0 10px 0 6px; list-style: none; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.ck-open { flex: 1; min-width: 0; text-align: left; border: 0; background: none; padding: 11px 0; font-weight: 700; overflow-wrap: anywhere; }
 /* Picking lists for a label, or labels for a list */
 .ck-pick { display: grid; gap: 2px; margin: 0 -6px 14px; padding: 0 6px; max-height: 50vh; overflow-y: auto; }
 .ck-pick h3 { margin: 8px 0 2px; font-size: .85rem; color: var(--muted); }
@@ -812,14 +803,12 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
 .ck-editor [data-ck-item-title] { flex: 1 1 100%; }
 .ck-editor button:not(.ck-step) { padding: 6px 10px; }
 .ck-editor .primary { margin-left: auto; }
-.ck-card .ck-item:has(> .ck-editor) { padding-left: 0; } /* the card's whole width */
 .ck-steps { display: inline-flex; align-items: stretch; gap: 4px; }
 .ck input.ck-qty-box { flex: none; width: 50px; min-width: 0; padding-left: 4px; padding-right: 4px; text-align: center; }
 .ck-row > input.ck-qty-box { width: 44px; padding-top: 4px; padding-bottom: 4px; }
 /* Settings: the box right after the name. What's left of the line goes after the box. */
 .ck-row.qty-after .ck-text { flex: 0 1 auto; }
 .ck-row.qty-after > input.ck-qty-box { margin: 0 auto 0 6px; }
-.ck-card .ck-row > input.ck-qty-box { padding-top: 1px; padding-bottom: 1px; }
 .ck-step { width: 34px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); padding: 0; font-size: 1.15rem; line-height: 1; }
 /* Items under an item: set in, with a line down the side */
 .ck-holder > .ck-row .ck-text, .ck-part { font-weight: 700; }

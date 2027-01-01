@@ -3285,7 +3285,6 @@ function wireView() {
       case 'ck-pick': pickLists(); break;
       case 'ck-paste': pasteList(); break;
       case 'ck-copy': pickLabels(); break;
-      case 'ck-more': ckExpanded.add(btn.dataset.ck); render({ force: true }); break;
       case 'ck-label-uncheck': uncheckAll(checklistsAt(state.checklistLabel)); break;
       case 'ck-open': openChecklist(btn.dataset.ck); break;
       case 'ck-back': openChecklist(null); break;
@@ -3803,8 +3802,6 @@ const checklistCount = (list) => {
   return `<span class="ck-count${done && done === all ? ' all-done' : ''}" aria-label="${done} of ${all} checked">${done}/${all}</span>`;
 };
 
-const CARD_ROWS = 10; // a longer card says how many more there are, and opens up in place
-const ckExpanded = new Set(); // cards opened up that way
 const labelName = (id) => state.settings.checklistLabels.find((l) => l.id === id)?.name ?? 'My lists';
 const labelsByName = () => [...state.settings.checklistLabels].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
 const checklistsAt = (labelId) => state.checklists.filter((l) => ck.placeOf(l, state.settings.checklistLabels) === labelId);
@@ -3864,22 +3861,10 @@ function allChecklistsHtml() {
   </div>`;
 }
 
-/** A list as a card: what's left on it, to check off right there. Its name opens it. */
-function checklistCardHtml(l) {
-  const openRows = (items, depth = 1) => items.filter((t) => !t.done).flatMap((t) => [{ ...t, depth }, ...openRows(t.items, depth + 1)]);
-  const rows = openRows(ck.itemTree(ck.visibleItems(l.items)));
-  // One row over the limit is shown: "1 more" would take the same room.
-  const shown = ckExpanded.has(l.id) || rows.length <= CARD_ROWS + 1 ? rows : rows.slice(0, CARD_ROWS);
-  const done = ck.doneItems(l.items).length;
-  const open = (cls, text) => `<button type="button" class="${cls}" data-act="ck-open" data-ck="${esc(l.id)}">${text}</button>`;
-  return `<li class="ck-card" data-ck-card="${esc(l.id)}">
-    <div class="ck-card-head"><span class="drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span>${open('ck-open', esc(l.name))}${l.items.length ? checklistCount(l) : ''}</div>
-    ${shown.length ? `<ul data-ck-group="card">${shown.map((i) => `<li class="ck-item ck-depth-${i.depth}${i.items.length ? ' ck-holder' : ''}">${ckRow(i, hasQtyAlways(l.id))}</li>`).join('')}</ul>`
-      : `<p class="ck-card-note">${done ? 'Everything is checked' : l.items.length ? 'Everything is hidden' : 'Nothing on it yet'}</p>`}
-    ${shown.length < rows.length ? `<button type="button" class="ck-card-more" data-act="ck-more" data-ck="${esc(l.id)}">Show ${rows.length - shown.length} more</button>` : ''}
-    ${done ? open('ck-card-more', `${done} checked`) : ''}
+/** A list as a card: its name, which opens it, and how much of it is checked. */
+const checklistCardHtml = (l) => `<li class="ck-card" data-ck-card="${esc(l.id)}">
+    <span class="drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span><button type="button" class="ck-open" data-act="ck-open" data-ck="${esc(l.id)}">${esc(l.name)}</button>${l.items.length ? checklistCount(l) : ''}
   </li>`;
-}
 
 function checklistHtml(list) {
   // "+" adds under an item. A checked item without any gets none: uncheck it first.
@@ -4245,11 +4230,6 @@ function toggleUnder(id) {
   if (state.checklistUnder) focusAfterRender = 'input[data-ck-under]';
   render({ force: true });
 }
-/** The list something on the page belongs to: its card's, or the open one. */
-function listOf(el) {
-  const card = el.closest('[data-ck-card]')?.dataset.ckCard;
-  return card ? state.checklists.find((l) => l.id === card) : openList();
-}
 
 // Changing an item where it is: its name opens a box with its name, quantity and Delete. What's typed is
 // saved on leaving a box; pressing anything else on the page saves and closes it.
@@ -4264,7 +4244,7 @@ function editChecklistItem(id) {
 }
 function saveItemEditor() {
   const el = itemEditor();
-  const list = el && state.checklistItem && listOf(el);
+  const list = el && state.checklistItem && openList();
   if (!list) return;
   const title = el.querySelector('[data-ck-item-title]').value;
   const qty = el.querySelector('[data-ck-item-qty]'); // none on an item that holds others
@@ -4283,7 +4263,7 @@ function stepQty(btn, by) {
 }
 /** The quantity box on an item's line. Blank or 0 takes the quantity off; anything that isn't a number is put back. */
 function saveQtyBox(box) {
-  const list = listOf(box);
+  const list = openList();
   const id = box.closest('[data-ck-item]').dataset.ckItem;
   const typed = box.value.trim();
   if (typed && !ck.cleanQty(typed) && Number(typed) !== 0) box.value = list?.items.find((i) => i.id === id)?.qty ?? '';
@@ -4301,7 +4281,7 @@ document.addEventListener('click', (e) => {
 }, true);
 
 function checkChecklistItem(box) {
-  const list = listOf(box);
+  const list = openList();
   const id = box.dataset.ckDone;
   const done = box.checked;
   if (box.matches(':focus-visible')) { // checked from the keyboard: on to the next one, as this one moves away
@@ -4341,7 +4321,7 @@ function renameChecklistItem(input) {
 }
 function deleteChecklistItem(btn) {
   const id = btn.closest('[data-ck-item]').dataset.ckItem;
-  const list = listOf(btn);
+  const list = openList();
   const item = list?.items.find((i) => i.id === id);
   if (!item) return;
   if (state.checklistItem === id) state.checklistItem = null; // Undo brings it back closed
@@ -4356,7 +4336,7 @@ function deleteChecklistItem(btn) {
 /** Hide an item on this copy of the list only, with everything under it. */
 function hideChecklistItem(btn) {
   const id = btn.closest('[data-ck-item]').dataset.ckItem;
-  const list = listOf(btn);
+  const list = openList();
   const item = list?.items.find((i) => i.id === id);
   if (!item) return;
   if (state.checklistUnder && ck.idsWith(list.items, id).includes(state.checklistUnder)) state.checklistUnder = null;
@@ -4364,7 +4344,7 @@ function hideChecklistItem(btn) {
 }
 function showChecklistItem(btn) {
   const id = btn.closest('[data-ck-item]').dataset.ckItem;
-  const list = listOf(btn);
+  const list = openList();
   const item = list?.items.find((i) => i.id === id);
   if (!item) return;
   // Found by typing its name: that's done now.
