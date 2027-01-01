@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   normalizeItems, addItem, setItemDone, setItemsDone, editItem, itemsUnder, cleanQty, visibleItems, hideItem, showItem, showAll, putBack, addHidden, pathOf, typedName, findItems, removeItem, restoreItems, arrangeItems,
-  placeOf, copyItems, listSources, itemTree, canIndent, indentItem, outdentItem, openItems, doneItems, cleanName, nextSortKey, bySortKey, MAX_ITEMS, MAX_ITEM, MAX_NAME,
+  placeOf, copyItems, listSources, itemTree, canIndent, indentItem, outdentItem, openItems, doneItems, cleanName, nextSortKey, bySortKey, parsePasted, MAX_ITEMS, MAX_ITEM, MAX_NAME,
 } from '../web/js/core/checklists.js';
 import { enqueue, applyTableOutbox } from '../web/js/core/outbox.js';
 import { normalizeSettings } from '../web/js/core/schedule.js';
@@ -303,6 +303,30 @@ test('lists that always show the quantity box: ids only, each once, none by defa
   assert.deepEqual(normalizeSettings({}).checklistQtyAlways, []);
   assert.deepEqual(normalizeSettings({ checklistQtyAlways: 'a' }).checklistQtyAlways, []);
   assert.deepEqual(normalizeSettings({ checklistQtyAlways: ['a', 'b', 'a', '', null, 7] }).checklistQtyAlways, ['a', 'b']);
+});
+
+const KEEP = "Technology\n\n[ ] Cables\n\t[ ] MagSafe Charger: 2\n\t[ ] Lightning (10ft): -\n\t[ ] Shot Scope GPS-\n\t[ ] Micro USB: 1 \n\t[ ] USB-C to USB-C (3ft): -\n[ ] Electric Hand Warmers: \n[x] EZ-Pass\n[ ] Wireless Headphones\n\t[ ] Soundcore-\n\t[ ] Soundcore: Earbuds\n[ ] iPhone 5-\n[ ] Portable Fan \n";
+const withQty = (r) => itemTree(r.items).map(function t(i) { return i.title + (i.qty ? ` x${i.qty}` : '') + (i.items.length ? `(${i.items.map(t).join(', ')})` : ''); });
+test('a list pasted from Google Keep: its name, items under items, quantities, nothing checked', () => {
+  const r = parsePasted(KEEP);
+  assert.equal(r.name, 'Technology');
+  assert.deepEqual(withQty(r), ['Cables(MagSafe Charger x2, Lightning (10ft), Shot Scope GPS, Micro USB x1, USB-C to USB-C (3ft))', 'Electric Hand Warmers', 'EZ-Pass',
+    'Wireless Headphones(Soundcore, Soundcore: Earbuds)', 'iPhone 5', 'Portable Fan']);
+  assert.equal(doneItems(r.items).length, 0);
+  assert.deepEqual(withQty(parsePasted(KEEP.replace(/\n/g, '\r\n'))), withQty(r), 'copied on Windows');
+});
+
+test('pasting other kinds of lists', () => {
+  const of = (text) => { const r = parsePasted(text); return [r.name, ...withQty(r)]; };
+  assert.deepEqual(of('Milk\nEggs x12\n\nBread'), ['', 'Milk', 'Eggs x12', 'Bread'], 'no name on it');
+  assert.deepEqual(of('\nFood\n\nMilk'), ['Food', 'Milk']);
+  assert.deepEqual(of('- Milk\n- [ ] Eggs\n• Bread\n☑ Jam'), ['', 'Milk', 'Eggs', 'Bread', 'Jam']);
+  assert.deepEqual(of('[ ] Alarm 7:30\n[ ] iPhone 5: 2\n[ ] Hats: 0\n[ ] Gloves: x3\n[ ] -'), ['', 'Alarm 7:30', 'iPhone 5 x2', 'Hats', 'Gloves x3']);
+  assert.deepEqual(of('[ ] a\n  [ ] b\n    [ ] c\n      [ ] d\n  [ ] e\n[ ] f'), ['', 'a(b(c, d), e)', 'f'], 'three levels at most');
+  assert.deepEqual(of('[ ] a\n\t[ ] Tape\n[ ] tape\n[ ] A\n\t[ ] tape: 2\n\t[ ] pen'), ['', 'a(Tape x2, pen)', 'tape'], 'the same one twice in the same place is added once');
+  for (const nothing of ['', ' \n\n', null]) assert.deepEqual(parsePasted(nothing), { name: '', items: [], left: 0 });
+  const many = parsePasted(Array.from({ length: MAX_ITEMS + 3 }, (_, i) => `[ ] item ${i}a`).join('\n'));
+  assert.deepEqual([many.items.length, many.left], [MAX_ITEMS, 3]);
 });
 
 test('a new checklist goes after the others', () => {

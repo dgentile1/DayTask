@@ -3283,6 +3283,7 @@ function wireView() {
       case 'ck-label-edit': state.checklistLabelEdit = !state.checklistLabelEdit; render({ force: true }); break;
       case 'ck-label-delete': deleteLabel(); break;
       case 'ck-pick': pickLists(); break;
+      case 'ck-paste': pasteList(); break;
       case 'ck-copy': pickLabels(); break;
       case 'ck-more': ckExpanded.add(btn.dataset.ck); render({ force: true }); break;
       case 'ck-label-uncheck': uncheckAll(checklistsAt(state.checklistLabel)); break;
@@ -3853,10 +3854,11 @@ function allChecklistsHtml() {
       <div class="ck-tools"><button type="button" class="danger" data-act="ck-label-delete">Delete label</button><button type="button" class="primary" data-act="ck-label-edit">Done</button></div>
     </div>` : `<div class="ck-head"><h2>${esc(labelName(at))} ${lists.length ? checklistCount({ items: lists.flatMap((l) => l.items) }) : ''}</h2><button type="button" class="link" data-act="ck-label-edit">Edit label</button></div>`}
     ${checklistAddHtml('ck-list-add', 'New list', ck.MAX_NAME)}
-    ${at ? `<div class="ck-tools">
-      <button type="button" class="plain" data-act="ck-pick">Add lists you have</button>
-      ${checked ? '<button type="button" class="plain" data-act="ck-label-uncheck">Uncheck all</button>' : ''}
-    </div>` : ''}
+    <div class="ck-tools">
+      ${at ? '<button type="button" class="plain" data-act="ck-pick">Add lists you have</button>' : ''}
+      <button type="button" class="plain" data-act="ck-paste">Paste a list</button>
+      ${at && checked ? '<button type="button" class="plain" data-act="ck-label-uncheck">Uncheck all</button>' : ''}
+    </div>
     ${lists.length ? `<ul class="ck-cards">${lists.map(checklistCardHtml).join('')}</ul>` : `<p class="empty">${empty}</p>`}
   </div>`;
 }
@@ -4069,6 +4071,46 @@ function openCkDialog({ title, text, rows, typed = '', go }) {
   dlg.returnValue = ''; // Escape keeps the last one
   dlg.showModal();
   $('#ck-dialog-list').scrollTop = 0;
+}
+/** Make a new list, where you're looking, from one copied somewhere else (Google Keep). What will be added shows as you paste. */
+function pasteList() {
+  const dlg = $('#ck-paste'), box = $('#ck-paste-in'), nameBox = $('#ck-paste-name'), rows = $('#ck-paste-list');
+  const at = state.checklistLabel;
+  let found = ck.parsePasted('');
+  let named = false; // a name you typed stays when the text changes
+  const row = (t) => `<li>${esc(t.title)}${ckQty(t)}${t.items.length ? `<ul>${t.items.map(row).join('')}</ul>` : ''}</li>`;
+  const check = () => {
+    const name = ck.cleanName(nameBox.value);
+    const n = ck.countedItems(found.items).length; // as the list will count them
+    const same = name && checklistsAt(at).some((l) => l.name.toLowerCase() === name.toLowerCase());
+    $('#ck-paste-note').textContent = [
+      n ? `${n} item${n === 1 ? '' : 's'} to add.` : box.value.trim() ? 'No items found in that.' : '',
+      found.left ? `A checklist holds ${ck.MAX_ITEMS} at most, so the last ${found.left} won't be added.` : '',
+      n && !name ? 'Give the list a name.' : '',
+      n && same ? `There's already a list called ${name} here. This makes a second one.` : '',
+    ].filter(Boolean).join(' ');
+    $('#ck-paste-go').disabled = !n || !name;
+  };
+  box.oninput = () => {
+    found = ck.parsePasted(box.value);
+    if (!named) nameBox.value = found.name;
+    rows.innerHTML = ck.itemTree(found.items).map(row).join('');
+    rows.hidden = !found.items.length;
+    check();
+  };
+  nameBox.maxLength = ck.MAX_NAME;
+  nameBox.oninput = () => { named = !!nameBox.value.trim(); check(); };
+  $('#ck-paste-close').onclick = () => dlg.close('cancel');
+  dlg.onclose = () => {
+    if (dlg.returnValue !== 'go') return;
+    const list = createChecklist(ck.cleanName(nameBox.value), found.items, at);
+    openChecklist(list.id);
+    toast(`Added ${list.name}`, { label: 'Undo', run: () => { removeChecklist(list.id); if (state.checklistOpen === list.id) openChecklist(null); else render({ force: true }); } });
+  };
+  box.value = nameBox.value = '';
+  box.oninput();
+  dlg.returnValue = ''; // Escape keeps the last one
+  dlg.showModal();
 }
 /** On a label: pick lists from My lists and other labels to copy here. */
 function pickLists() {

@@ -35,6 +35,42 @@ export function splitQty(text) {
   return m ? { title: m[1], qty: cleanQty(m[2]) } : { title: text, qty: null };
 }
 
+const BULLET = /^(?:[-*•◦]\s+)?(?:\[[ xX✓]?\]|[☐☑☒✓✔])\s*|^[-*•◦]\s+/u;
+const BOX = /^(?:[-*•◦]\s+)?(?:\[[ xX✓]?\]|[☐☑☒✓✔])/u;
+/** A pasted line's name and how many: "Chargers: 2" or "Chargers x2". A - or : left at the end ("Cable: -") means none. */
+function pastedItem(text) {
+  let { title, qty } = splitQty(text);
+  const m = !qty && !/\d:\d+$/.test(text) && /^(.*\p{L}.*?)\s*:\s*(\d{1,3})$/u.exec(text); // not "Alarm 7:30"
+  if (m) { title = m[1]; qty = cleanQty(m[2]); }
+  return { title: title.replace(/[\s:–—-]+$/u, ''), qty };
+}
+/**
+ * A list copied from somewhere else, like Google Keep: one item per line, set in under the one it belongs to,
+ * with or without "[ ]" in front. Everything comes in unchecked. The first line is the list's name when the
+ * rest have boxes and it doesn't, or when there's an empty line after it.
+ * The same name twice under the same item is added once.
+ * @returns {{ name, items, left }}  left: how many didn't fit (MAX_ITEMS)
+ */
+export function parsePasted(text) {
+  const lines = String(text ?? '').split(/\r\n|\r|\n/).map((raw) => ({ in: raw.match(/^\s*/)[0].replace(/\t/g, '    ').length, text: raw.trim() }));
+  while (lines.length && !lines[0].text) lines.shift();
+  const titled = lines.length > 1 && !BULLET.test(lines[0].text) && (!lines[1].text || lines.some((l) => BOX.test(l.text)));
+  const name = titled ? cleanName(lines.shift().text) : '';
+  const items = [];
+  const above = []; // the items the next line could be under, outermost first
+  for (const line of lines) {
+    const { title, qty } = pastedItem(tidy(line.text.replace(BULLET, ''), Infinity));
+    if (!title) continue;
+    while (above.length && above.at(-1).in >= line.in) above.pop();
+    const parent = above.slice(0, MAX_DEPTH - 1).at(-1)?.item.id;
+    let item = items.find((i) => i.parent === parent && sameTitle(i.title, tidy(title, MAX_ITEM)));
+    if (!item) items.push(item = { id: newId(), title: tidy(title, MAX_ITEM), done: false, ...(parent ? { parent } : {}) });
+    if (qty && !item.qty) item.qty = qty;
+    above.push({ in: line.in, item });
+  }
+  return { name, items: normalizeItems(items), left: Math.max(0, items.length - MAX_ITEMS) };
+}
+
 /** The items as a tree: top-level ones in order, each with `items` (the ones under it, in order), and so on down. */
 export function itemTree(items) {
   const nodes = items.map((i) => ({ ...i, items: [] }));

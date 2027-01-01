@@ -787,6 +787,12 @@ mark { background: color-mix(in srgb, var(--today) 24%, transparent); color: inh
 .ck-pick label span { min-width: 0; overflow-wrap: anywhere; }
 .ck-pick small { display: block; color: var(--muted); font-size: .82rem; }
 .ck-pick input[type=text] { margin: 6px 0 2px; }
+/* Pasting a list: what will be added */
+#ck-paste textarea { width: 100%; margin-bottom: 10px; }
+#ck-paste .hint { margin: 10px 0; }
+.ck-paste-list { max-height: 30vh; overflow-y: auto; margin: 0 0 14px; padding: 8px 12px 8px 28px; border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
+.ck-paste-list ul { margin: 0; padding-left: 20px; }
+.ck-paste-list li { padding: 1px 0; }
 /* An item's line: the box checks it, its name opens it for changes, × deletes it */
 .ck-row { display: flex; align-items: center; gap: 4px; padding-right: 6px; }
 .ck-tick { flex: none; align-self: stretch; display: flex; align-items: flex-start; padding: 11px 12px; cursor: pointer; } /* easy to hit */

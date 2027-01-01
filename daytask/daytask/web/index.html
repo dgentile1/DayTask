@@ -139,6 +139,23 @@
     </form>
   </dialog>
 
+  <dialog id="ck-paste" aria-labelledby="ck-paste-title" aria-describedby="ck-paste-text">
+    <form method="dialog">
+      <div class="dialog-head">
+        <h2 id="ck-paste-title">Paste a list</h2>
+        <button type="button" class="dialog-x" id="ck-paste-close" aria-label="Cancel" title="Cancel">×</button>
+      </div>
+      <p id="ck-paste-text">Copy a list from Google Keep or anywhere else, one item per line, and paste it here. It becomes a new list with nothing checked.</p>
+      <textarea id="ck-paste-in" rows="5" aria-label="The list to paste" placeholder="Paste here" autocomplete="off" autofocus></textarea>
+      <label class="ck-rename">List name<input type="text" id="ck-paste-name" autocomplete="off"></label>
+      <p class="hint" id="ck-paste-note" role="status"></p>
+      <ul id="ck-paste-list" class="ck-paste-list" aria-label="What will be added" tabindex="0" hidden></ul>
+      <div class="dialog-actions">
+        <button value="go" class="primary" id="ck-paste-go" disabled>Add list</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- The status dropdown (js/app.js) is added here at runtime, next to whichever Status box is in use. -->
   <div id="toast" role="status" aria-live="polite" popover="manual"></div>
   <script type="module" src="js/app.js"></script>
