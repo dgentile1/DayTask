@@ -3812,7 +3812,8 @@ const checklistCount = (list) => {
 };
 
 const labelName = (id) => state.settings.checklistLabels.find((l) => l.id === id)?.name ?? 'All checklists';
-const labelsByName = () => [...state.settings.checklistLabels].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true });
+const labelsByName = () => [...state.settings.checklistLabels].sort(byName);
 const checklistsAt = (labelId) => state.checklists.filter((l) => ck.placeOf(l, state.settings.checklistLabels) === labelId);
 const hasQtyAlways = (listId) => state.settings.checklistQtyAlways.includes(listId); // a quantity box on every unchecked item
 // An item that holds others shows no quantity: the ones under it have their own. One it had before is kept, and shows again when nothing is under it.
@@ -3843,7 +3844,7 @@ function ckRow(i, qtyAlways, more = '') {
 const checklistPick = (l, note = '', add = false) => `<button type="button" class="notes-cat" data-act="${add ? 'ck-pick' : 'ck-open'}" data-ck="${esc(l.id)}"${add ? ` title="Add a copy to ${esc(labelName(state.checklistLabel))}"` : ''}><span class="cat-name">${esc(l.name)}${note ? `<small> ${esc(note)}</small>` : ''}</span>${add ? '<span class="ck-plus-mark" aria-hidden="true">+</span>' : l.items.length ? checklistCount(l) : ''}</button>`;
 
 /**
- * What can be picked on a label: your own lists, then the ones only on other labels, then the ones only here.
+ * What can be picked on a label, A to Z: your own lists, the ones only on other labels, and the ones only here.
  * A list that's already here (by name) is the one on this label, to open rather than add again.
  * @returns {{ list, here: boolean, note: string }[]}
  */
@@ -3852,7 +3853,7 @@ function labelPicks(at) {
   const mine = checklistsAt(null);
   const others = labelsByName().filter((l) => l.id !== at).flatMap((l) => checklistsAt(l.id)).filter((l) => !listNamed(l.name, null) && !listNamed(l.name, at));
   const onlyHere = checklistsAt(at).filter((l) => !listNamed(l.name, null));
-  return [...mine, ...others, ...onlyHere].map(pick);
+  return [...mine, ...others, ...onlyHere].map(pick).sort((a, b) => byName(a.list, b.list));
 }
 
 /** The box that finds or adds a checklist, with the lists under it (a dropdown on a phone). rows: '' when there are none. */

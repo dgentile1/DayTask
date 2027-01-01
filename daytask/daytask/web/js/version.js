@@ -3,7 +3,7 @@
 // file is the same on both branches. (The desktop shell has its own: <Version> in desktop/DayTask.Desktop.csproj.)
 import { DAYTASK_CONFIG } from '../config.js';
 
-export const STAGING_VERSION = '1.53.0'; // goes up with each push to staging
+export const STAGING_VERSION = '1.54.0'; // goes up with each push to staging
 export const LIVE_VERSION = '1.41.0';    // goes up once per release to main, however many staging versions are in it
 
 export const versionFor = (config) => (config.staging ? STAGING_VERSION : LIVE_VERSION);
